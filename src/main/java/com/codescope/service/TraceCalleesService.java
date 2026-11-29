@@ -110,7 +110,12 @@ public final class TraceCalleesService {
         String message = ProjectIndexCache.withSkippedFilesSuffix(r.message(), index);
 
         Map<String, Object> out = new LinkedHashMap<>();
-        SourceSnippet snippets = new SourceSnippet(projectRoot);
+        // Issue #9 follow-up, mirror of TraceCallersService: resolve snippets
+        // against the index's effective root (the aggregator when --project
+        // pointed at a sub-module). The raw projectRoot would resolve the
+        // index's relative paths to non-existent files and silently drop
+        // every snippet in the tree.
+        SourceSnippet snippets = SourceSnippet.against(index, projectRoot);
         out.put("target", r.root().toJson(snippets::line, "callees"));
         out.put("status", "ok");
         out.put("message", message);

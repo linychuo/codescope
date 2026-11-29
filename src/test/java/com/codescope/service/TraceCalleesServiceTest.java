@@ -54,6 +54,27 @@ class TraceCalleesServiceTest {
     }
 
     @Test
+    void snippetsResolveWhenProjectIsASubModule() throws Exception {
+        // Regression (mirror of TraceCallersServiceTest): the index
+        // relativizes against the aggregator, but the callee snippet
+        // resolver used the raw --project path, so every node silently
+        // lost its snippet. The target lives in the queried module and the
+        // callee in a sibling module — both must resolve against the
+        // effective root.
+        Path sub = Path.of("src/test/resources/multi-module-fixture/app");
+        String json = new TraceCalleesService().traceCalleesJson(
+                "com.example.app.Entry", "run", null, null, sub, false, false);
+        JsonNode tree = new ObjectMapper().readTree(json);
+        assertEquals("    public void run() {",
+                tree.path("target").path("snippet").asText(),
+                "target snippet must resolve against the effective root, got: " + tree.path("target"));
+        JsonNode callee = tree.path("target").path("callees").get(0);
+        assertEquals("com.example.core.Helper", callee.path("class").asText());
+        assertEquals("    public void coreMethod() {", callee.path("snippet").asText(),
+                "sibling-module callee snippet must be present, got: " + callee);
+    }
+
+    @Test
     void leafReportsNoCallees() throws Exception {
         // Target.leaf actually calls System.out.println, so use a fresh
         // no-op method to exercise the empty-tree diagnostic.
