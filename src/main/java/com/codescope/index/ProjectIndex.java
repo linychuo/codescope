@@ -221,6 +221,10 @@ public final class ProjectIndex implements Serializable {
     // Composite key for {@link #bySignature}. Package-private; not part of the public API.
     record NameArity(String name, int arity) implements Serializable {}
 
+    /** Identity of a mapper statement for dedup: everything except the SQL body. */
+    private record MapperStatementKey(String namespace, String id, String type,
+                                      int line, String file) implements Serializable {}
+
     private final List<String> skippedFiles = Collections.synchronizedList(new ArrayList<>());
     // Parallel to `calls` but per (callee, caller) edge carries a list of
     // call-site positions. Populated eagerly at index time so that
@@ -243,6 +247,11 @@ public final class ProjectIndex implements Serializable {
     // namespace + id for lookup from a mapper interface method.
     private final List<MapperStatement> mapperStatements =
             Collections.synchronizedList(new ArrayList<>());
+    // Dedup keys for {@link #recordMapperStatement}, guarded by
+    // {@code mapperStatements}. The previous linear scan made indexing O(n²)
+    // in the number of mapper statements; a set keeps each insert O(1). The
+    // key omits the SQL body to preserve the old coalescing rule.
+    private final Set<MapperStatementKey> mapperStatementKeys = new LinkedHashSet<>();
     // Framework delegation edges (MyBatis-Plus ServiceImpl -> mapper, issue
     // #9 follow-up), keyed by the service method and the <em>receiver type</em>
     // the delegation was resolved for (the project service interface). Unlike
@@ -456,14 +465,10 @@ public final class ProjectIndex implements Serializable {
     public void recordMapperStatement(MapperStatement statement) {
         if (statement == null || statement.namespace == null || statement.id == null) return;
         synchronized (mapperStatements) {
-            for (MapperStatement existing : mapperStatements) {
-                if (existing.namespace.equals(statement.namespace)
-                        && existing.id.equals(statement.id)
-                        && existing.type.equals(statement.type)
-                        && existing.line == statement.line
-                        && java.util.Objects.equals(existing.file, statement.file)) {
-                    return;
-                }
+            if (!mapperStatementKeys.add(new MapperStatementKey(
+                    statement.namespace, statement.id, statement.type,
+                    statement.line, statement.file))) {
+                return;
             }
             mapperStatements.add(statement);
         }
