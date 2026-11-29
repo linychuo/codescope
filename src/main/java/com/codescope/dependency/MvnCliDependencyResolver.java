@@ -291,7 +291,12 @@ public final class MvnCliDependencyResolver implements DependencyResolver {
         cmd.add("dependency:build-classpath");
         cmd.add("-Dmdep.outputFile=" + outputFile.toAbsolutePath());
         cmd.add("-Dmdep.outputAbsoluteArtifactFilename=true");
-        cmd.add("-Dmdep.includeScope=compile");
+        // Deliberately no scope filter. maven-dependency-plugin's property
+        // is `-DincludeScope` (not `-Dmdep.includeScope`, which is silently
+        // ignored), and restricting it would drop test-scoped dependencies —
+        // exactly the ones `include_tests=true` needs in order to resolve
+        // JUnit/Mockito/spring-test types in test sources. Keeping every
+        // scope is the intended behaviour.
         cmd.add("-q");  // quiet mode - less noise
         return cmd;
     }
