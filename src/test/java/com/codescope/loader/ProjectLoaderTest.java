@@ -32,6 +32,20 @@ class ProjectLoaderTest {
     }
 
     @Test
+    void classpathKeepsOnlyJarsAndDirectories(@TempDir Path tmp) throws IOException {
+        // Maven's dependency plugin puts a .pom on the classpath for a
+        // dependency whose packaging is pom; JDT tries to open it as a zip
+        // and logs a stack trace per parsed file. Such entries carry no
+        // types, so they must be dropped before reaching JDT.
+        Path classes = Files.createDirectories(tmp.resolve("target/classes"));
+        Path jar = Files.writeString(tmp.resolve("lib.jar"), "not a real jar");
+        Path pom = Files.writeString(tmp.resolve("bom.pom"), "<project/>");
+        List<String> out = ProjectLoader.usableClasspath(java.util.Arrays.asList(
+                classes.toString(), jar.toString(), pom.toString(), "   "));
+        assertEquals(List.of(classes.toString(), jar.toString()), out);
+    }
+
+    @Test
     void includesPlainSrcMainJava(@TempDir Path root) throws IOException {
         writePom(root);
         writeJava(root.resolve("src/main/java/com/x/A.java"), "com.x", "A");

@@ -120,6 +120,7 @@ class MvnCliDependencyResolverTest {
             IOException e = assertThrows(IOException.class, () -> r.resolve(
                     Path.of("src/test/resources/fixture-project")));
             assertTrue(e.getMessage().contains("timed out"), "got: " + e.getMessage());
+            assertTrue(e.getMessage().contains("CODESCOPE_MVN_ARGS"), "got: " + e.getMessage());
         } finally {
             System.clearProperty("codescope.mvn.timeout");
             ClasspathCache.clear();
@@ -208,6 +209,24 @@ class MvnCliDependencyResolverTest {
                 new IOException(mavenOutput), tmp);
         assertTrue(hint.getMessage().contains("模块 core"), "got: " + hint.getMessage());
         assertTrue(hint.getMessage().contains("mvn install -DskipTests"), "got: " + hint.getMessage());
+    }
+
+    @Test
+    void timeoutGetsProxyHint() {
+        // On a fresh machine the usual cause is a stalled dependency
+        // download, so the timeout message must say what to do about it.
+        IOException e = MvnCliDependencyResolver.withTimeoutHint(
+                new IOException("mvn dependency:build-classpath timed out after 600s"));
+        assertTrue(e.getMessage().contains("timed out after 600s"), "got: " + e.getMessage());
+        assertTrue(e.getMessage().contains("CODESCOPE_MVN_ARGS"), "got: " + e.getMessage());
+        assertTrue(e.getMessage().contains("-gs"), "got: " + e.getMessage());
+    }
+
+    @Test
+    void nonTimeoutFailureIsReturnedUnchangedByTimeoutHint() {
+        IOException original = new IOException(
+                "mvn dependency:build-classpath failed (exit=1): COMPILATION ERROR");
+        assertSame(original, MvnCliDependencyResolver.withTimeoutHint(original));
     }
 
     @Test

@@ -65,7 +65,28 @@ public final class ProjectLoader {
         classpath.addAll(jreClasspath());
         classpath.addAll(wellKnownApiJars(classpath));
         List<String> sourcepath = collectSourceRoots(effective, includeTests);
-        return new LoadResult(sources, classpath, sourcepath, effective);
+        return new LoadResult(sources, usableClasspath(classpath), sourcepath, effective);
+    }
+
+    /**
+     * Keep only classpath entries JDT can consume: class directories and jar
+     * files. Maven's dependency plugin puts a {@code .pom} on the classpath
+     * for a dependency whose packaging is {@code pom} (BOM-style imports);
+     * JDT tries to open it as a zip and logs a {@code ZipException} stack
+     * trace for every parsed file, which floods stderr on a large
+     * multi-module project. Such an entry carries no types, so dropping it
+     * changes no binding.
+     */
+    static List<String> usableClasspath(List<String> entries) {
+        List<String> out = new ArrayList<>(entries.size());
+        for (String e : entries) {
+            if (e == null || e.isBlank()) continue;
+            if (Files.isDirectory(Path.of(e))
+                    || e.toLowerCase(java.util.Locale.ROOT).endsWith(".jar")) {
+                out.add(e);
+            }
+        }
+        return out;
     }
 
     /**

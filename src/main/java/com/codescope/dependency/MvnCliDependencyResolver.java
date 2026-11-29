@@ -212,6 +212,22 @@ public final class MvnCliDependencyResolver implements DependencyResolver {
         return new IOException(message + hint, failure);
     }
 
+    /**
+     * Add an actionable hint when a Maven invocation timed out. The usual
+     * cause on a fresh machine is a stalled dependency download, so point at
+     * the settings / extra-args options and the classpath cache. Messages
+     * without {@code timed out} are returned unchanged.
+     */
+    static IOException withTimeoutHint(IOException failure) {
+        String message = failure.getMessage();
+        if (message == null || !message.contains("timed out")) return failure;
+        return new IOException(message
+                + "\n提示：Maven 在超时前没有返回，最常见的原因是依赖尚未下载完成或网络需要代理。"
+                + "可通过 `CODESCOPE_MVN_ARGS=\"-gs /path/to/settings.xml\"`（或 "
+                + "`-Dcodescope.mvn.args`）传入 Maven settings；依赖下载完成后重试会命中 classpath 缓存。",
+                failure);
+    }
+
     /** The aggregator-relative directory of the module with this artifactId, if any. */
     private static String findModuleArtifact(Path aggregatorRoot, String artifactId) {
         for (Path module : moduleDirs(aggregatorRoot)) {
@@ -252,8 +268,9 @@ public final class MvnCliDependencyResolver implements DependencyResolver {
             IOException failure = null;
             try {
                 if (!process.waitFor(timeoutSeconds(), TimeUnit.SECONDS)) {
-                    failure = new IOException("mvn dependency:build-classpath timed out after "
-                            + timeoutSeconds() + "s");
+                    failure = withTimeoutHint(new IOException(
+                            "mvn dependency:build-classpath timed out after "
+                                    + timeoutSeconds() + "s"));
                 }
             } catch (InterruptedException e) {
                 failure = new IOException("mvn process was interrupted", e);

@@ -82,7 +82,7 @@ export CODESCOPE_MVN_ARGS="-gs /path/to/settings.xml"
 
 自动检测 Maven Wrapper（`mvnw` / `mvnw.cmd`）和 `MAVEN_HOME`。
 
-单次 `mvn dependency:build-classpath` 调用有超时保护（默认 600 秒），避免 Maven 卡住时工具无限挂起：
+单次 `mvn dependency:build-classpath` 调用有超时保护（默认 600 秒），避免 Maven 卡住时工具无限挂起。超时报错会提示常见原因（依赖尚未下载完成或网络需要代理）；首次拉取大量依赖时可先用上面的 `-gs` 指定代理 settings，依赖下载完成后重试会命中 classpath 缓存：
 
 ```bash
 java -Dcodescope.mvn.timeout=1200 -jar codescope.jar   # 覆盖为 1200 秒
@@ -99,5 +99,5 @@ java -Dcodescope.mvn.timeout=1200 -jar codescope.jar   # 覆盖为 1200 秒
 
 ```bash
 mvn test
-# 334 个测试
+# 337 个测试
 ```
