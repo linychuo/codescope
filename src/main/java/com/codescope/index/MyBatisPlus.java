@@ -19,6 +19,12 @@ import org.eclipse.jdt.core.dom.ITypeBinding;
  * for the standard CRUD names, so {@code trace_callees} crosses the framework
  * boundary. Only the method <em>names</em> are framework-fixed; the keys are
  * computed from the resolved bindings, so the signatures stay exact.
+ *
+ * <p>{@code ServiceImpl} need not be the direct superclass: a project base
+ * class ({@code XxxServiceImpl extends BaseServiceImpl<MyMapper, E>},
+ * {@code BaseServiceImpl<M, E> extends ServiceImpl<M, E>}) is common, so the
+ * chain is walked and the mapper argument is read from the ancestor binding
+ * resolved in the leaf type's context.
  */
 final class MyBatisPlus {
 
@@ -56,16 +62,20 @@ final class MyBatisPlus {
     static void recordDelegations(ProjectIndex index, MethodHierarchyExtractor hierarchy,
                                    ITypeBinding typeBinding) {
         if (typeBinding == null) return;
-        ITypeBinding superclass = typeBinding.getSuperclass();
-        if (superclass == null) return;
-        String superFqn = MethodHierarchyExtractor.fqnFromBinding(superclass.getErasure());
-        if (!SERVICE_IMPL.equals(superFqn)) return;
-        ITypeBinding[] typeArgs = superclass.getTypeArguments();
+        // Walk the superclass chain rather than testing only the direct
+        // superclass: projects routinely insert their own base class
+        // (BaseServiceImpl<M,T> extends ServiceImpl<M,T>) and let the
+        // concrete impl extend that, so the framework supertype is often a
+        // grandparent. JDT resolves the type arguments in the context of the
+        // leaf type, so the mapper argument read here is the project mapper.
+        ITypeBinding serviceImpl = findSuperclass(typeBinding, SERVICE_IMPL);
+        if (serviceImpl == null) return;
+        ITypeBinding[] typeArgs = serviceImpl.getTypeArguments();
         if (typeArgs.length < 1) return;
         ITypeBinding mapper = typeArgs[0].getErasure();
         String mapperFqn = MethodHierarchyExtractor.fqnFromBinding(mapper);
         if (mapperFqn == null || mapperFqn.isEmpty()) return;
-        ITypeBinding iService = findInterface(superclass, I_SERVICE);
+        ITypeBinding iService = findInterface(serviceImpl, I_SERVICE);
         if (iService == null) return;
         // The project service interface this impl implements (e.g.
         // CustomerService). The delegation is scoped to that receiver type so
@@ -98,6 +108,19 @@ final class MyBatisPlus {
             String fqn = iface.getErasure().getQualifiedName();
             if (I_SERVICE.equals(fqn)) continue;
             if (iface.isFromSource()) return iface;
+        }
+        return null;
+    }
+
+    /**
+     * The nearest superclass whose erasure has the given FQN, or null.
+     * Walks the whole chain so an intermediate project base class does not
+     * hide the framework supertype. Returns the parameterized binding, so
+     * callers can read the type arguments resolved for the leaf type.
+     */
+    private static ITypeBinding findSuperclass(ITypeBinding type, String fqn) {
+        for (ITypeBinding s = type.getSuperclass(); s != null; s = s.getSuperclass()) {
+            if (fqn.equals(MethodHierarchyExtractor.fqnFromBinding(s.getErasure()))) return s;
         }
         return null;
     }

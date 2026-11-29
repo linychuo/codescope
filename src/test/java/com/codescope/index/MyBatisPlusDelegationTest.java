@@ -100,6 +100,79 @@ class MyBatisPlusDelegationTest {
     }
 
     @Test
+    void delegationIsRecordedThroughAnIntermediateBaseClass(@TempDir Path tmp) throws Exception {
+        // The common real-project shape: the project inserts its own base
+        // class (BaseServiceImpl<M,T> extends ServiceImpl<M,T>) and the
+        // concrete impl only names the mapper. Matching the *direct*
+        // superclass against ServiceImpl misses this, so the chain stops at
+        // the library boundary.
+        Path src = Files.createDirectories(tmp.resolve("src/main/java"));
+        write(src, "com/baomidou/mybatisplus/extension/service/IService.java", """
+                package com.baomidou.mybatisplus.extension.service;
+                public interface IService<T> {
+                    T getById(java.io.Serializable id);
+                }
+                """);
+        write(src, "com/baomidou/mybatisplus/extension/service/impl/ServiceImpl.java", """
+                package com.baomidou.mybatisplus.extension.service.impl;
+                public class ServiceImpl<M, T>
+                        implements com.baomidou.mybatisplus.extension.service.IService<T> {
+                    @Override public T getById(java.io.Serializable id) { return null; }
+                }
+                """);
+        write(src, "com/baomidou/mybatisplus/core/mapper/BaseMapper.java", """
+                package com.baomidou.mybatisplus.core.mapper;
+                public interface BaseMapper<T> {
+                    T selectById(java.io.Serializable id);
+                }
+                """);
+        write(src, "com/example/Entity.java", """
+                package com.example;
+                public class Entity { private Long id; }
+                """);
+        write(src, "com/example/MyMapper.java", """
+                package com.example;
+                public interface MyMapper
+                        extends com.baomidou.mybatisplus.core.mapper.BaseMapper<Entity> { }
+                """);
+        write(src, "com/example/MyService.java", """
+                package com.example;
+                public interface MyService
+                        extends com.baomidou.mybatisplus.extension.service.IService<Entity> { }
+                """);
+        write(src, "com/example/BaseServiceImpl.java", """
+                package com.example;
+                public abstract class BaseServiceImpl<M, T>
+                        extends com.baomidou.mybatisplus.extension.service.impl.ServiceImpl<M, T> { }
+                """);
+        write(src, "com/example/MyServiceImpl.java", """
+                package com.example;
+                public class MyServiceImpl
+                        extends BaseServiceImpl<MyMapper, Entity>
+                        implements MyService { }
+                """);
+
+        List<Path> sources;
+        try (var walk = Files.walk(src)) {
+            sources = walk.filter(Files::isRegularFile)
+                    .filter(p -> p.getFileName().toString().endsWith(".java"))
+                    .toList();
+        }
+        ProjectIndex index = new JdtIndexer().build(sources, List.of(),
+                List.of(src.toString()), tmp);
+
+        MethodKey iServiceGetById = new MethodKey(MyBatisPlus.I_SERVICE, "getById", 1,
+                List.of("java.io.Serializable"));
+        MethodKey delegated = index.delegationOf(iServiceGetById, "com.example.MyService");
+        assertNotNull(delegated,
+                "the delegation must be recorded even though ServiceImpl is a grandparent");
+        assertEquals("selectById", delegated.methodName);
+        assertEquals("com.example.MyMapper", delegated.declaringClass,
+                "the type argument must be resolved through the intermediate base, got: " + delegated);
+        assertTrue(delegated.arity == 1, "got: " + delegated);
+    }
+
+    @Test
     void calleeTreeUsesTheDelegationScopedToTheReceiver(@TempDir Path tmp) throws Exception {
         // Hand-built index: Caller#use calls IService#getById on a
         // MyService-typed receiver; the delegation maps that receiver to
