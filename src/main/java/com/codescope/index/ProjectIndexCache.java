@@ -29,9 +29,10 @@ import java.util.function.Function;
  * threads, and the access-order LRU needs coherent writes.
  *
  * <p>{@link #loadOrRebuild} is the single entry point used by every
- * service. {@code refresh=true} evicts first so a concurrent
- * {@code computeIfAbsent} from another thread cannot return the stale
- * value while a rebuild is in progress.
+ * service. The per-key lock serializes builds for the same project;
+ * {@code refresh=true} additionally evicts before building, under that same
+ * lock, so a stale entry is never left visible while a rebuild is in
+ * progress.
  */
 public final class ProjectIndexCache {
 
@@ -111,9 +112,11 @@ public final class ProjectIndexCache {
                 }
             }
             ProjectIndex built = buildIndex(key, refresh);
+            // No raced-insert check: this thread holds the per-key lock and
+            // every write to `entries` happens under that same lock, so no
+            // other thread could have published an entry for `key` while the
+            // build was in flight.
             synchronized (entries) {
-                ProjectIndex raced = entries.get(key);
-                if (raced != null) return raced;
                 entries.put(key, built);
                 return built;
             }
