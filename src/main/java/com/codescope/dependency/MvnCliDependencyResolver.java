@@ -12,6 +12,8 @@ import java.util.List;
 import java.util.Locale;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 public final class MvnCliDependencyResolver implements DependencyResolver {
 
@@ -24,6 +26,18 @@ public final class MvnCliDependencyResolver implements DependencyResolver {
     private static final int MAX_MODULE_PARALLELISM = 4;
     private static final boolean IS_WINDOWS = System.getProperty("os.name")
             .toLowerCase(Locale.ROOT).contains("win");
+
+    /**
+     * Maven's wordings for an unresolvable dependency, each capturing
+     * {@code groupId:artifactId:version} (the packaging/classifier tokens in
+     * between are skipped). The second form appears once a failed lookup has
+     * been cached in the local repository ({@code *.lastUpdated}), which is
+     * the common state for a freshly cloned aggregator.
+     */
+    private static final List<Pattern> MISSING_ARTIFACT_PATTERNS = List.of(
+            Pattern.compile("Could not find artifact ([^:\\s]+):([^:\\s]+):(?:[^:\\s]+:)*([^:\\s]+)"),
+            Pattern.compile("([^:\\s]+):([^:\\s]+):(?:[^:\\s]+:)*([^:\\s]+) was not found in"),
+            Pattern.compile("could not be resolved: ([^:\\s]+):([^:\\s]+):(?:[^:\\s]+:)*([^:\\s]+)"));
 
     /**
      * Cap on one {@code mvn dependency:build-classpath} invocation, in
@@ -120,9 +134,13 @@ public final class MvnCliDependencyResolver implements DependencyResolver {
                 } catch (java.util.concurrent.ExecutionException e) {
                     Throwable c = e.getCause();
                     if (failure == null) {
-                        if (c instanceof IOException io) failure = io;
-                        else if (c instanceof RuntimeException re) throw re;
-                        else failure = new IOException(c);
+                        if (c instanceof IOException io) {
+                            failure = withSiblingInstallHint(io, projectRoot);
+                        } else if (c instanceof RuntimeException re) {
+                            throw re;
+                        } else {
+                            failure = new IOException(c);
+                        }
                     }
                 } catch (InterruptedException e) {
                     Thread.currentThread().interrupt();
@@ -156,6 +174,58 @@ public final class MvnCliDependencyResolver implements DependencyResolver {
         } catch (Exception e) {
             return List.of();
         }
+    }
+
+    /**
+     * Add an actionable hint when per-module classpath resolution failed on a
+     * missing artifact. In an aggregator, {@code dependency:build-classpath}
+     * runs once per module and a sibling module is only resolvable once it has
+     * been installed into the local repository, so an unbuilt checkout fails
+     * with a bare {@code Could not find artifact ...} and no hint about why.
+     * If the missing artifactId matches one of the aggregator's modules, name
+     * that module and tell the user to run {@code mvn install -DskipTests};
+     * otherwise keep the wording conditional. Failures without a dependency
+     * coordinate (timeout, interrupt, compilation error) are returned
+     * unchanged.
+     */
+    static IOException withSiblingInstallHint(IOException failure, Path aggregatorRoot) {
+        String message = failure.getMessage();
+        if (message == null) return failure;
+        String artifactId = null;
+        String coords = null;
+        for (Pattern p : MISSING_ARTIFACT_PATTERNS) {
+            Matcher m = p.matcher(message);
+            if (m.find()) {
+                coords = m.group(1) + ':' + m.group(2) + ':' + m.group(3);
+                artifactId = m.group(2);
+                break;
+            }
+        }
+        if (artifactId == null) return failure;
+        String module = findModuleArtifact(aggregatorRoot, artifactId);
+        String hint = module != null
+                ? "\n提示：依赖 " + coords + " 就是本工程的模块 " + module
+                        + "，但它尚未安装到本地仓库；多模块工程请先在工程根目录执行 "
+                        + "`mvn install -DskipTests` 后重试。"
+                : "\n提示：无法解析依赖 " + coords + "。若它是本工程的兄弟模块，"
+                        + "需要先在整个工程根目录执行 `mvn install -DskipTests`。";
+        return new IOException(message + hint, failure);
+    }
+
+    /** The aggregator-relative directory of the module with this artifactId, if any. */
+    private static String findModuleArtifact(Path aggregatorRoot, String artifactId) {
+        for (Path module : moduleDirs(aggregatorRoot)) {
+            try (InputStream in = Files.newInputStream(module.resolve("pom.xml"))) {
+                org.apache.maven.model.Model model =
+                        new org.apache.maven.model.io.xpp3.MavenXpp3Reader().read(in);
+                if (artifactId.equals(model.getArtifactId())) {
+                    return aggregatorRoot.relativize(module).toString();
+                }
+            } catch (Exception ignored) {
+                // unreadable module pom: skip, the hint degrades to conditional
+            }
+        }
+        return null;
     }
 
     private List<String> resolveSingleModule(Path projectRoot) throws IOException {

@@ -91,6 +91,7 @@ java -Dcodescope.mvn.timeout=1200 -jar codescope.jar   # 覆盖为 1200 秒
 ## 限制
 
 - 支持 Maven 项目（调用 `mvn dependency:build-classpath` 获取依赖），Gradle 后续加入
+- **多模块 / 聚合工程**：classpath 是逐模块解析的，兄弟模块只有在安装到本地仓库后才能被解析。首次使用未构建过的聚合工程会报 `Could not find artifact <g>:<a>:jar:<v>`；此时在**工程根目录**执行一次 `mvn install -DskipTests` 即可，报错也会指出缺失的构件对应哪个模块。
 - `project` 可为绝对或相对路径（相对路径按进程工作目录解析）；缺省时使用 host 通过 MCP `roots` 广播的工作区根
 - 重载需用 `arity` 或 `paramTypes` 消歧
 
@@ -98,5 +99,5 @@ java -Dcodescope.mvn.timeout=1200 -jar codescope.jar   # 覆盖为 1200 秒
 
 ```bash
 mvn test
-# 328 个测试
+# 334 个测试
 ```

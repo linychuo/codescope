@@ -138,6 +138,107 @@ class MvnCliDependencyResolverTest {
         assertNotNull(cp);
     }
 
+    @Test
+    void missingSiblingArtifactGetsInstallHint(@TempDir Path tmp) throws Exception {
+        writeAggregator(tmp, "core", "app");
+        // Mirrors the real Maven output for an aggregator module whose
+        // sibling has not been installed into the local repository.
+        String mavenOutput = "mvn dependency:build-classpath failed (exit=1): "
+                + "[ERROR] Could not find artifact com.ex:core:jar:2.0 in central";
+        IOException hint = MvnCliDependencyResolver.withSiblingInstallHint(
+                new IOException(mavenOutput), tmp);
+        // The original Maven output must survive, so the user can still see
+        // which module failed.
+        assertTrue(hint.getMessage().contains("Could not find artifact com.ex:core:jar:2.0"),
+                "got: " + hint.getMessage());
+        assertTrue(hint.getMessage().contains("模块 core"), "got: " + hint.getMessage());
+        assertTrue(hint.getMessage().contains("mvn install -DskipTests"), "got: " + hint.getMessage());
+    }
+
+    @Test
+    void missingExternalArtifactGetsConditionalHint(@TempDir Path tmp) throws Exception {
+        writeAggregator(tmp, "core", "app");
+        String mavenOutput = "[ERROR] Could not find artifact org.acme:nope:jar:1.0 in central";
+        IOException hint = MvnCliDependencyResolver.withSiblingInstallHint(
+                new IOException(mavenOutput), tmp);
+        assertTrue(hint.getMessage().contains("org.acme:nope"), "got: " + hint.getMessage());
+        // Not one of the aggregator's modules, so the hint must stay
+        // conditional rather than claiming a module mapping.
+        assertTrue(hint.getMessage().contains("兄弟模块"), "got: " + hint.getMessage());
+        assertFalse(hint.getMessage().contains("模块 org.acme"), "got: " + hint.getMessage());
+    }
+
+    @Test
+    void cachedFailureWordingStillGetsInstallHint(@TempDir Path tmp) throws Exception {
+        writeAggregator(tmp, "core", "app");
+        // Once a failed lookup is cached in ~/.m2 (*.lastUpdated), Maven
+        // prints this instead of "Could not find artifact", and the common
+        // way users hit it is a fresh clone of an aggregator.
+        String mavenOutput = "mvn dependency:build-classpath failed (exit=1): "
+                + "[ERROR] com.ex:core:jar:3.0 was not found in "
+                + "https://repo.maven.apache.org/maven2 during a previous attempt. "
+                + "This failure was cached in the local repository";
+        IOException hint = MvnCliDependencyResolver.withSiblingInstallHint(
+                new IOException(mavenOutput), tmp);
+        assertTrue(hint.getMessage().contains("模块 core"), "got: " + hint.getMessage());
+        assertTrue(hint.getMessage().contains("mvn install -DskipTests"), "got: " + hint.getMessage());
+    }
+
+    @Test
+    void projectCoordinatesOnSameLineDoNotShadowTheMissingArtifact(@TempDir Path tmp) throws Exception {
+        writeAggregator(tmp, "core", "app");
+        // Maven sometimes keeps "Could not resolve dependencies for project
+        // com.ex:app:jar:3.0" on the same line as the missing artifact; the
+        // project's own coordinates must not be mistaken for the dependency.
+        String mavenOutput = "[ERROR] Failed to execute goal on project app: Could not resolve "
+                + "dependencies for project com.ex:app:jar:3.0: Could not find artifact "
+                + "com.ex:core:jar:3.0 in central";
+        IOException hint = MvnCliDependencyResolver.withSiblingInstallHint(
+                new IOException(mavenOutput), tmp);
+        assertTrue(hint.getMessage().contains("模块 core"), "got: " + hint.getMessage());
+        assertFalse(hint.getMessage().contains("模块 app"), "got: " + hint.getMessage());
+    }
+
+    @Test
+    void unresolvedListWordingGetsInstallHint(@TempDir Path tmp) throws Exception {
+        writeAggregator(tmp, "core", "app");
+        String mavenOutput = "[ERROR] The following artifacts could not be resolved: "
+                + "com.ex:core:jar:3.0 (compile)";
+        IOException hint = MvnCliDependencyResolver.withSiblingInstallHint(
+                new IOException(mavenOutput), tmp);
+        assertTrue(hint.getMessage().contains("模块 core"), "got: " + hint.getMessage());
+        assertTrue(hint.getMessage().contains("mvn install -DskipTests"), "got: " + hint.getMessage());
+    }
+
+    @Test
+    void nonDependencyFailureIsReturnedUnchanged(@TempDir Path tmp) throws Exception {
+        writeAggregator(tmp, "core", "app");
+        IOException original = new IOException(
+                "mvn dependency:build-classpath failed (exit=1): COMPILATION ERROR");
+        // Timeouts, interrupts and build errors carry no coordinates; adding
+        // an install hint there would be noise.
+        assertSame(original, MvnCliDependencyResolver.withSiblingInstallHint(original, tmp));
+    }
+
+    /** Writes a minimal aggregator pom plus one pom per named module. */
+    private static void writeAggregator(Path root, String... modules) throws Exception {
+        StringBuilder mods = new StringBuilder();
+        for (String m : modules) {
+            mods.append("<module>").append(m).append("</module>");
+            Path dir = root.resolve(m);
+            Files.createDirectories(dir);
+            Files.writeString(dir.resolve("pom.xml"),
+                    "<project><modelVersion>4.0.0</modelVersion>"
+                            + "<groupId>com.ex</groupId><artifactId>" + m + "</artifactId>"
+                            + "<version>2.0</version></project>");
+        }
+        Files.writeString(root.resolve("pom.xml"),
+                "<project><modelVersion>4.0.0</modelVersion>"
+                        + "<groupId>com.ex</groupId><artifactId>root</artifactId>"
+                        + "<version>2.0</version><packaging>pom</packaging>"
+                        + "<modules>" + mods + "</modules></project>");
+    }
+
     /**
      * True when a usable {@code mvn} is reachable via {@code MAVEN_HOME} or
      * {@code PATH}. The two integration tests shell out to Maven, so they
