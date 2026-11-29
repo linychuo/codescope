@@ -136,18 +136,7 @@ public final class FindSymbolsTool extends AbstractMcpTool {
     private static int optionalOffset(Map<String, Object> args) {
         Object v = args.get("offset");
         if (v == null) return 0;
-        int n;
-        if (v instanceof Number num) {
-            n = num.intValue();
-        } else if (v instanceof String s) {
-            try {
-                n = Integer.parseInt(s.trim());
-            } catch (NumberFormatException e) {
-                throw new IllegalArgumentException("Optional argument 'offset' must be an integer; got: " + v);
-            }
-        } else {
-            throw new IllegalArgumentException("Optional argument 'offset' must be an integer; got: " + v);
-        }
+        int n = coerceInt(v, "offset");
         if (n < 0) {
             throw new IllegalArgumentException("Optional argument 'offset' must be >= 0; got: " + n);
         }
@@ -157,18 +146,7 @@ public final class FindSymbolsTool extends AbstractMcpTool {
     private static int optionalLimit(Map<String, Object> args) {
         Object v = args.get("limit");
         if (v == null) return FindSymbolsService.DEFAULT_LIMIT;
-        int n;
-        if (v instanceof Number num) {
-            n = num.intValue();
-        } else if (v instanceof String s) {
-            try {
-                n = Integer.parseInt(s.trim());
-            } catch (NumberFormatException e) {
-                throw new IllegalArgumentException("Optional argument 'limit' must be an integer; got: " + v);
-            }
-        } else {
-            throw new IllegalArgumentException("Optional argument 'limit' must be an integer; got: " + v);
-        }
+        int n = coerceInt(v, "limit");
         if (n < 1) {
             throw new IllegalArgumentException("Optional argument 'limit' must be >= 1; got: " + n);
         }

@@ -43,33 +43,40 @@ abstract class AbstractMcpTool implements Tool {
     static Integer optionalInt(Map<String, Object> args, String key) {
         Object v = args.get(key);
         if (v == null) return null;
-        int n;
-        if (v instanceof Number num) {
-            // Reject non-integral and out-of-int-range values instead of
-            // silently truncating (arity 4294967297 would become 1 and
-            // silently select the wrong overload).
-            double d = num.doubleValue();
-            if (d != Math.rint(d) || d < Integer.MIN_VALUE || d > Integer.MAX_VALUE) {
-                throw new IllegalArgumentException("Optional argument '" + key
-                        + "' must be an integer in int range; got: " + v);
-            }
-            n = num.intValue();
-        } else if (v instanceof String s) {
-            try {
-                n = Integer.parseInt(s.trim());
-            } catch (NumberFormatException e) {
-                throw new IllegalArgumentException("Optional argument '" + key
-                        + "' must be an integer; got: " + v);
-            }
-        } else {
-            throw new IllegalArgumentException("Optional argument '" + key
-                    + "' must be an integer; got: " + v);
-        }
+        int n = coerceInt(v, key);
         if (n < 0) {
             throw new IllegalArgumentException("Optional argument '" + key
                     + "' must be >= 0; got: " + n);
         }
         return n;
+    }
+
+    /**
+     * Shared coercion for an optional integer argument: accepts integral
+     * {@link Number}s and integer strings, rejects anything else.
+     * Non-integral and out-of-int-range values must throw rather than be
+     * silently truncated ({@code Number.intValue()} would turn
+     * {@code 4294967297} into {@code 1} and select the wrong overload).
+     */
+    static int coerceInt(Object v, String key) {
+        if (v instanceof Number num) {
+            double d = num.doubleValue();
+            if (d != Math.rint(d) || d < Integer.MIN_VALUE || d > Integer.MAX_VALUE) {
+                throw new IllegalArgumentException("Optional argument '" + key
+                        + "' must be an integer in int range; got: " + v);
+            }
+            return num.intValue();
+        }
+        if (v instanceof String s) {
+            try {
+                return Integer.parseInt(s.trim());
+            } catch (NumberFormatException e) {
+                throw new IllegalArgumentException("Optional argument '" + key
+                        + "' must be an integer; got: " + v);
+            }
+        }
+        throw new IllegalArgumentException("Optional argument '" + key
+                + "' must be an integer; got: " + v);
     }
 
     static List<String> optionalStringList(Map<String, Object> args, String key) {
