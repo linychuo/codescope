@@ -142,8 +142,11 @@ public final class FindSymbolsService {
         out.put("query", query);
         out.put("kind", kind);
         out.put("status", "ok");
-        String message = ProjectIndexCache.withIndexSuffix(buildMessage(query, kind, matches,
-                truncated, effectiveLimit, offset, total), index);
+        String message = buildMessage(query, kind, matches, truncated, effectiveLimit, offset, total);
+        // Same diagnostics as the trace/find tools (issue #12 N3): a
+        // skipped-file warning is a property of the index, not of one tool.
+        message = ProjectIndexCache.withSkippedFilesSuffix(message, index);
+        message = ProjectIndexCache.withIndexSuffix(message, index);
         out.put("message", message);
         out.put("total", total);
         out.put("index", ProjectIndexCache.indexFreshness(index));

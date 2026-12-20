@@ -327,6 +327,20 @@ public final class ProjectIndex implements Serializable {
     }
 
     /**
+     * Drops the recorded skipped-file diagnostics. Called when an index is
+     * loaded from the disk cache: {@code skippedFiles} describes the build
+     * that wrote the cache, not the current tree, and reporting it again on a
+     * cache hit is a stale false alarm (the cache is only reused when the
+     * fingerprint — which now hashes source content — is unchanged, so a
+     * since-fixed unparseable file would otherwise be reported forever).
+     */
+    public void clearSkippedFiles() {
+        synchronized (skippedFiles) {
+            skippedFiles.clear();
+        }
+    }
+
+    /**
      * Records that {@code caller} invokes {@code callee}, i.e. the
      * call-edge {@code caller -> callee}. Argument order matches the
      * direction of the call (caller first, callee second) so the call

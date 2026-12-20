@@ -3,6 +3,7 @@ package com.codescope.service;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -512,6 +513,29 @@ class FindSymbolsServiceTest {
                         "method", "constructor", "field", "synthetic",
                         "mapper-statement"),
                 new ArrayList<>(FindSymbolsService.VALID_KINDS));
+    }
+
+    @Test
+    void skippedFileDiagnosticIsReportedLikeOtherTools(@TempDir Path tmp) throws Exception {
+        // Issue #12 N3: find-symbols used to omit the skipped-file warning
+        // that trace-callers / find-call-sites / trace-callees all carried.
+        Path src = Files.createDirectories(tmp.resolve("src/main/java/com/example"));
+        Files.writeString(tmp.resolve("pom.xml"),
+                "<project><modelVersion>4.0.0</modelVersion>"
+                        + "<groupId>x</groupId><artifactId>x</artifactId><version>1</version></project>");
+        Files.writeString(src.resolve("Good.java"), "package com.example; public class Good {}");
+        Files.write(src.resolve("Bad.java"),
+                new byte[]{(byte) 0xC3, (byte) 0x28, (byte) 0x80});
+
+        // refresh=true: a disk-cache hit would (correctly, per #12 N1) not
+        // replay the previous build's skipped-file diagnostic.
+        String json = new FindSymbolsService().findSymbolsJson(
+                "Good", "class", tmp, true, false, FindSymbolsService.DEFAULT_LIMIT);
+        String message = new ObjectMapper().readTree(json).path("message").asText();
+        assertTrue(message.contains("skipped 1"),
+                "find-symbols must report skipped files like the other tools, got: " + message);
+        assertTrue(message.contains("Bad.java"),
+                "the warning must name the file, got: " + message);
     }
 
     private static void deleteRecursively(Path p) throws java.io.IOException {

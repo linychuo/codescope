@@ -155,6 +155,10 @@ public final class ProjectIndexCache {
         if (!refresh && cacheFile != null) {
             ProjectIndex cached = ProjectIndexStore.load(cacheFile);
             if (cached != null) {
+                // skippedFiles is a per-build diagnostic, not part of the
+                // index content: clear it so a cache hit does not re-report a
+                // file the user has since fixed (see #12 N1).
+                cached.clearSkippedFiles();
                 // Carry the freshness metadata onto the loaded index so the
                 // service layer can expose it even when the serialized cache
                 // predates the field.
@@ -258,7 +262,24 @@ public final class ProjectIndexCache {
     public static String withSkippedFilesSuffix(String message, ProjectIndex index) {
         List<String> skipped = index.skippedFiles();
         if (skipped.isEmpty()) return message;
-        return message + " (skipped " + skipped.size() + " unparseable file(s))";
+        // recordSkippedFile stores "path: reason"; surface the paths so the
+        // user can find the file rather than only seeing a count. Cap the
+        // list to keep the message readable on a project with many bad files.
+        int shown = Math.min(3, skipped.size());
+        StringBuilder names = new StringBuilder();
+        for (int i = 0; i < shown; i++) {
+            if (i > 0) names.append(", ");
+            names.append(skippedPath(skipped.get(i)));
+        }
+        if (skipped.size() > shown) names.append(", …");
+        return message + " (skipped " + skipped.size() + " unparseable file(s): "
+                + names + ")";
+    }
+
+    /** The path half of a {@code "path: reason"} skipped-file entry. */
+    private static String skippedPath(String entry) {
+        int idx = entry.indexOf(": ");
+        return idx >= 0 ? entry.substring(0, idx) : entry;
     }
 
     /**
