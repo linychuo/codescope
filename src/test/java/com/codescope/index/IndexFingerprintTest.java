@@ -4,6 +4,7 @@ import static org.junit.jupiter.api.Assertions.*;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.FileTime;
+import java.util.List;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -57,5 +58,37 @@ class IndexFingerprintTest {
         String after = IndexFingerprint.compute(tmp, false);
         assertNotEquals(before, after,
                 "a content edit with preserved size and mtime must invalidate the cache");
+    }
+
+    @Test
+    void classpathJarChangeIsFingerprinted() throws Exception {
+        // Issue #13: a jar replaced in the local repository with an unchanged
+        // pom must change the cache key. target/ is deliberately outside
+        // java.io.tmpdir so the entry is not skipped as the bundled jar.
+        Path root = Files.createDirectory(Path.of("target/fp-classpath-root"));
+        Path jar = root.resolve("lib.jar");
+        Files.writeString(jar, "v1");
+        try {
+            String before = IndexFingerprint.compute(root, false, List.of(jar.toString()));
+            Files.writeString(jar, "v1-replaced-with-a-different-size");
+            String after = IndexFingerprint.compute(root, false, List.of(jar.toString()));
+            assertNotEquals(before, after,
+                    "a replaced dependency jar must change the cache key");
+        } finally {
+            Files.deleteIfExists(jar);
+            Files.deleteIfExists(root);
+        }
+    }
+
+    @Test
+    void tempDirClasspathEntryIsIgnored(@TempDir Path tmp) throws Exception {
+        // The bundled fallback jar is extracted to a per-JVM temp file; its
+        // path/mtime must not defeat the cache on every launch.
+        Path jar = Files.writeString(tmp.resolve("bundled.jar"), "v1");
+        String before = IndexFingerprint.compute(tmp, false, List.of(jar.toString()));
+        Files.writeString(jar, "v2-changed");
+        String after = IndexFingerprint.compute(tmp, false, List.of(jar.toString()));
+        assertEquals(before, after,
+                "a classpath entry under java.io.tmpdir must not affect the fingerprint");
     }
 }

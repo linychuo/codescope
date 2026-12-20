@@ -48,6 +48,20 @@ final class IndexFingerprint {
      *         always the safe fallback).
      */
     static String compute(Path projectRoot, boolean includeTests) {
+        return compute(projectRoot, includeTests, List.of());
+    }
+
+    /**
+     * As {@link #compute(Path, boolean)}, additionally folding in the
+     * resolved classpath. Dependency jars are otherwise absent from the
+     * fingerprint, so a replaced local-repository jar (a SNAPSHOT update or
+     * a same-version {@code mvn install} overwrite) with an unchanged
+     * {@code pom.xml} would keep the cache key and serve the old index
+     * (issue #13).
+     *
+     * @param classpath the resolved classpath entries (jars / class dirs)
+     */
+    static String compute(Path projectRoot, boolean includeTests, List<String> classpath) {
         try {
             MessageDigest md = MessageDigest.getInstance("SHA-256");
             md.update(VERSION.getBytes(StandardCharsets.UTF_8));
@@ -115,6 +129,38 @@ final class IndexFingerprint {
             } catch (Exception ignored) {
                 // No code source (exotic class loading): the rest of the
                 // fingerprint still applies.
+            }
+
+            // Dependency jars: (path, mtime, size). A jar replaced in the
+            // local repository without a pom change must invalidate the
+            // cached index. The bundled fallback jar is extracted to a
+            // per-JVM temp file, so entries under java.io.tmpdir are skipped
+            // — their path would otherwise defeat the cache on every launch.
+            String tmpDir = System.getProperty("java.io.tmpdir");
+            Path tmpPath = tmpDir == null ? null : Paths.get(tmpDir).toAbsolutePath().normalize();
+            if (classpath != null) {
+                for (String entry : classpath) {
+                    if (entry == null || entry.isEmpty()) continue;
+                    Path p;
+                    try {
+                        p = Paths.get(entry).toAbsolutePath().normalize();
+                    } catch (RuntimeException e) {
+                        continue;
+                    }
+                    if (tmpPath != null && p.startsWith(tmpPath)) continue;
+                    md.update(p.toString().getBytes(StandardCharsets.UTF_8));
+                    try {
+                        md.update(Long.toString(Files.getLastModifiedTime(p).toMillis())
+                                .getBytes(StandardCharsets.UTF_8));
+                        if (Files.isRegularFile(p)) {
+                            md.update(Long.toString(Files.size(p)).getBytes(StandardCharsets.UTF_8));
+                        } else {
+                            md.update("dir".getBytes(StandardCharsets.UTF_8));
+                        }
+                    } catch (IOException e) {
+                        md.update("missing".getBytes(StandardCharsets.UTF_8));
+                    }
+                }
             }
 
             byte[] digest = md.digest();

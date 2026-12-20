@@ -147,8 +147,16 @@ public final class ProjectIndexCache {
         // index covers sibling modules; keying on the raw root would let a
         // sibling-module edit go unnoticed and serve a stale index.
         Path effectiveRoot = ProjectLoader.discoverEffectiveRoot(key.projectRoot());
+        // Resolve sources + classpath before the cache lookup so the
+        // dependency jars can feed the fingerprint: a jar replaced in the
+        // local repository (SNAPSHOT update, same-version `mvn install`)
+        // leaves pom.xml unchanged, and without the jar stats the old index
+        // would be served (issue #13). The classpath resolution itself goes
+        // through ClasspathCache, so on a pom/settings-unchanged hit it is a
+        // file read rather than another Maven run.
+        ProjectLoader.LoadResult load = loadProject(key);
         String fingerprint =
-                IndexFingerprint.compute(effectiveRoot, key.includeTests());
+                IndexFingerprint.compute(effectiveRoot, key.includeTests(), load.classpath());
         Path cacheFile = fingerprint == null
                 ? null
                 : IndexFingerprint.cacheDir().resolve("index-" + fingerprint + ".ser");
@@ -173,7 +181,8 @@ public final class ProjectIndexCache {
                 return cached;
             }
         }
-        ProjectIndex built = buildIndexFromSources(key);
+        ProjectIndex built = indexer.build(load.sources(), load.classpath(), load.sourcepath(),
+                load.root(), key.includeTests());
         built.setFingerprint(fingerprint);
         built.setBuiltAtMillis(System.currentTimeMillis());
         if (cacheFile != null) {
@@ -186,14 +195,9 @@ public final class ProjectIndexCache {
         return built;
     }
 
-    private ProjectIndex buildIndexFromSources(IndexCacheKey key) {
+    private ProjectLoader.LoadResult loadProject(IndexCacheKey key) {
         try {
-            ProjectLoader.LoadResult load = new ProjectLoader().load(key.projectRoot(), key.includeTests());
-            // Relativize against the effective root (the aggregator when the
-            // user pointed at a sub-module), not the sub-module itself —
-            // otherwise sibling-module files get ".." segments.
-            return indexer.build(load.sources(), load.classpath(), load.sourcepath(), load.root(),
-                    key.includeTests());
+            return new ProjectLoader().load(key.projectRoot(), key.includeTests());
         } catch (IOException e) {
             throw new UncheckedIOException("Failed to load project at " + key.projectRoot(), e);
         }
