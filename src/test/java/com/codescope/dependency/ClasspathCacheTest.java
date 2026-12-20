@@ -32,18 +32,23 @@ class ClasspathCacheTest {
     @Test
     void roundTripsThroughDisk(@TempDir Path tmp) throws Exception {
         writePom(tmp, "a");
+        // Real files: load() treats a cache entry whose jars have
+        // disappeared as a miss.
+        Path a = Files.createFile(tmp.resolve("a.jar"));
+        Path b = Files.createFile(tmp.resolve("b.jar"));
         String fingerprint = ClasspathCache.fingerprint(tmp, List.of(), "");
         assertNotNull(fingerprint);
-        ClasspathCache.save(fingerprint, List.of("/repo/a.jar", "/repo/b.jar"));
-        assertEquals(List.of("/repo/a.jar", "/repo/b.jar"), ClasspathCache.load(fingerprint));
+        ClasspathCache.save(fingerprint, List.of(a.toString(), b.toString()));
+        assertEquals(List.of(a.toString(), b.toString()), ClasspathCache.load(fingerprint));
     }
 
     @Test
     void pomChangeInvalidates(@TempDir Path tmp) throws Exception {
         writePom(tmp, "a");
+        Path a = Files.createFile(tmp.resolve("a.jar"));
         String before = ClasspathCache.fingerprint(tmp, List.of(), "");
-        ClasspathCache.save(before, List.of("/repo/a.jar"));
-        assertEquals(List.of("/repo/a.jar"), ClasspathCache.load(before));
+        ClasspathCache.save(before, List.of(a.toString()));
+        assertEquals(List.of(a.toString()), ClasspathCache.load(before));
 
         writePom(tmp, "b");
         String after = ClasspathCache.fingerprint(tmp, List.of(), "");

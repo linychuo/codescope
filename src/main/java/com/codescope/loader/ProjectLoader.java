@@ -4,11 +4,13 @@ import com.codescope.dependency.DependencyResolverFactory;
 import java.io.FileInputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
-import java.util.Iterator;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -154,7 +156,18 @@ public final class ProjectLoader {
         try (java.io.InputStream in = cl.getResourceAsStream(resource)) {
             if (in == null) return null;
             Path tmp = Files.createTempFile("codescope-", "-" + resource);
-            Files.copy(in, tmp, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+            try {
+                Files.copy(in, tmp, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+            } catch (IOException e) {
+                // createTempFile succeeded but the copy failed: without this
+                // the empty temp file would leak for the life of the JVM.
+                try {
+                    Files.deleteIfExists(tmp);
+                } catch (IOException ignored) {
+                    // best-effort
+                }
+                return null;
+            }
             tmp.toFile().deleteOnExit();
             return tmp;
         } catch (IOException e) {
@@ -251,15 +264,25 @@ public final class ProjectLoader {
      */
     private static final int MAX_PARENT_WALK_DEPTH = 8;
 
+    /** Opening {@code <parent>} tag, tolerant of attributes and line breaks. */
+    private static final Pattern PARENT_TAG = Pattern.compile("<parent(?:\\s|>)");
+
+    /** {@code <relativePath>}value{@code </relativePath>}, any whitespace. */
+    private static final Pattern RELATIVE_PATH_TAG =
+            Pattern.compile("<relativePath\\s*>(.*?)</relativePath>", Pattern.DOTALL);
+
+    /** Self-closing {@code <relativePath/>} — Maven's "disable local lookup". */
+    private static final Pattern RELATIVE_PATH_EMPTY =
+            Pattern.compile("<relativePath\\s*/>");
+
     /** Lightweight check: does this pom declare a {@code <parent>}? */
     private static boolean hasParentSection(Path pom) {
-        try (Stream<String> lines = Files.lines(pom)) {
-            return lines.anyMatch(line -> {
-                String trimmed = line.trim();
-                // Match an opening <parent> tag (with or without attrs).
-                return trimmed.startsWith("<parent>")
-                        || trimmed.startsWith("<parent ");
-            });
+        try {
+            // Match against the whole document, not line by line: a legal
+            // single-line pom starts with {@code <?xml} and would never have a
+            // line that starts with {@code <parent>}. The lookahead excludes
+            // {@code <parenthetical>} and matches the closing {@code >} too.
+            return PARENT_TAG.matcher(Files.readString(pom, StandardCharsets.UTF_8)).find();
         } catch (IOException e) {
             return false;
         }
@@ -281,7 +304,13 @@ public final class ProjectLoader {
         // ../pom.xml. Checking the default first (the previous behavior)
         // resolved the wrong aggregator when both existed.
         String rel = readRelativePath(pom);
-        if (rel != null && !rel.isEmpty()) {
+        if (rel != null) {
+            if (rel.isEmpty()) {
+                // <relativePath/>: Maven disables the local filesystem
+                // lookup. Do not fall back to the default ../pom.xml — the
+                // parent is resolved from the repository instead.
+                return null;
+            }
             // relativePath is a path to the parent pom.xml (or its
             // directory). Maven treats values ending in "pom.xml" as
             // a file and others as a directory.
@@ -325,25 +354,22 @@ public final class ProjectLoader {
     }
 
     /**
-     * Extract the {@code <relativePath>} value from a child pom, or
-     * null if not specified. Best-effort line scan — we don't need a
-     * full XML parser for this.
+     * Extract the {@code <relativePath>} value from a child pom.
+     *
+     * @return the path text; {@code ""} for the self-closing
+     *         {@code <relativePath/>} (Maven: disable the local lookup);
+     *         or null when the element is absent (use the default
+     *         {@code ../pom.xml}).
      */
     private static String readRelativePath(Path pom) {
-        try (Stream<String> lines = Files.lines(pom)) {
-            Iterator<String> it = lines.iterator();
-            while (it.hasNext()) {
-                String line = it.next().trim();
-                if (!line.startsWith("<relativePath>") && !line.startsWith("<relativePath ")) {
-                    continue;
-                }
-                int open = line.indexOf('>');
-                if (open < 0 || line.startsWith("</")) continue;
-                int close = line.indexOf("</relativePath>", open);
-                if (close > open) {
-                    return line.substring(open + 1, close).trim();
-                }
+        try {
+            String content = Files.readString(pom, StandardCharsets.UTF_8);
+            if (RELATIVE_PATH_EMPTY.matcher(content).find()) return "";
+            Matcher m = RELATIVE_PATH_TAG.matcher(content);
+            if (m.find()) {
+                return m.group(1).trim();
             }
+            return null;
         } catch (IOException e) {
             // ignore
         }
@@ -441,6 +467,10 @@ public final class ProjectLoader {
             s.filter(Files::isRegularFile)
                     .filter(p -> p.getFileName().toString().equals("pom.xml"))
                     .filter(p -> !relativeSegmentEquals(p.getParent(), projectRoot, "target"))
+                    // Match collectSourceRoots0: never descend into
+                    // node_modules, so a frontend project's vendored poms do
+                    // not contribute source roots.
+                    .filter(p -> !relativeSegmentEquals(p.getParent(), projectRoot, "node_modules"))
                     .forEach(pom -> addDeclaredRoots(out, pom, includeTests));
         } catch (IOException e) {
             // best-effort
@@ -457,6 +487,12 @@ public final class ProjectLoader {
         moduleDir = moduleDir.toAbsolutePath().normalize();
         try (InputStream in = new FileInputStream(pom.toFile())) {
             Model model = new MavenXpp3Reader().read(in);
+            // Property lookup must span the parent chain: the inherited
+            // sourceDirectory string can reference a property declared in a
+            // parent pom, which MavenXpp3Reader does not flatten into the
+            // child model.
+            Map<String, String> properties = new LinkedHashMap<>();
+            copyProperties(model, properties);
             Build build = model.getBuild();
             String sourceDir = build != null ? build.getSourceDirectory() : null;
             String testSourceDir = build != null ? build.getTestSourceDirectory() : null;
@@ -476,6 +512,7 @@ public final class ProjectLoader {
                     if (!Files.isRegularFile(parentPom)) break;
                     try (InputStream pin = new FileInputStream(parentPom.toFile())) {
                         Model parentModel = new MavenXpp3Reader().read(pin);
+                        copyProperties(parentModel, properties);
                         Build parentBuild = parentModel.getBuild();
                         if (parentBuild != null) {
                             if (sourceDir == null) sourceDir = parentBuild.getSourceDirectory();
@@ -492,13 +529,25 @@ public final class ProjectLoader {
                 }
             }
             addIfDirectory(out, moduleDir,
-                    resolveModelValue(model, sourceDir, moduleDir));
+                    resolveModelValue(properties, sourceDir, moduleDir));
             if (includeTests) {
                 addIfDirectory(out, moduleDir,
-                        resolveModelValue(model, testSourceDir, moduleDir));
+                        resolveModelValue(properties, testSourceDir, moduleDir));
             }
         } catch (Exception e) {
             // best-effort: a malformed pom shouldn't break source discovery
+        }
+    }
+
+    /**
+     * Copies a model's {@code <properties>} into {@code target} without
+     * overwriting entries already present, so a child pom's declarations win
+     * over the parent's.
+     */
+    private static void copyProperties(Model model, Map<String, String> target) {
+        if (model == null || model.getProperties() == null) return;
+        for (Map.Entry<Object, Object> e : model.getProperties().entrySet()) {
+            target.putIfAbsent(String.valueOf(e.getKey()), String.valueOf(e.getValue()));
         }
     }
 
@@ -509,17 +558,18 @@ public final class ProjectLoader {
     }
 
     /**
-     * Substitutes {@code ${...}} references from the model's properties,
-     * falling back to the system properties and Maven's built-in
-     * {@code project.basedir} / {@code basedir}.
+     * Substitutes {@code ${...}} references from the accumulated module +
+     * ancestor properties, falling back to the system properties and Maven's
+     * built-in {@code project.basedir} / {@code basedir}.
      */
-    private static String resolveModelValue(Model model, String value, Path moduleDir) {
+    private static String resolveModelValue(Map<String, String> properties, String value,
+                                            Path moduleDir) {
         if (value == null) return null;
         Matcher m = Pattern.compile("\\$\\{([^}]+)\\}").matcher(value);
         StringBuffer sb = new StringBuffer();
         while (m.find()) {
             String key = m.group(1);
-            String replacement = model.getProperties().getProperty(key);
+            String replacement = properties.get(key);
             if (replacement == null) {
                 if ("project.basedir".equals(key) || "basedir".equals(key)) {
                     replacement = moduleDir.toString();

@@ -391,4 +391,68 @@ class ReceiverTypeFilterTest {
         assertEquals("com.example.ChildA", superSite.receiverType(),
                 "super.save() dispatches on `this` (ChildA), not on the declaring superclass");
     }
+
+    @Test
+    void librarySuperInterfaceCallersAreNotDropped(@TempDir Path tmp) throws Exception {
+        // H1: a call on a receiver whose static type is a library
+        // sub-interface binds to the inherited library method. Querying that
+        // library method used to drop the caller because library↔library
+        // supertype edges were never recorded, so isSubtypeOf(List, Iterable)
+        // was false.
+        Path srcDir = Files.createDirectories(tmp.resolve("src/main/java/com/example"));
+        Files.writeString(srcDir.resolve("Caller.java"), """
+                package com.example;
+                public class Caller {
+                    void go(java.util.List<String> list) {
+                        list.forEach(x -> { });
+                    }
+                }
+                """);
+        ProjectIndex index = new JdtIndexer().build(
+                List.of(srcDir.resolve("Caller.java")),
+                com.codescope.loader.ProjectLoader.jreClasspath(), List.of(), tmp);
+
+        // The call binds to Iterable#forEach (List does not redeclare it).
+        CallChainAnalyzer.Result r = traceWithQuery(index, "java.lang.Iterable",
+                "java.lang.Iterable", "forEach");
+        assertTrue(r.found());
+        assertFalse(callerClasses(r.root()).isEmpty(),
+                "a List receiver is an Iterable, so its forEach call must be a caller: "
+                        + r.root().toJson());
+        assertTrue(callerClasses(r.root()).contains("com.example.Caller"),
+                "expected com.example.Caller in the chain, got: " + r.root().toJson());
+    }
+
+    @Test
+    void anonymousClassReceiverOfInheritedInterfaceMethodIsNotDropped(@TempDir Path tmp)
+            throws Exception {
+        // H2: an anonymous class that does not override a default interface
+        // method is bound to the interface declaration with the anonymous FQN
+        // as the receiver. Without the anonymous supertype edge the receiver
+        // filter drops the caller.
+        Path srcDir = Files.createDirectories(tmp.resolve("src/main/java/com/example"));
+        Files.writeString(srcDir.resolve("Greeter.java"), """
+                package com.example;
+                public interface Greeter {
+                    void greet();
+                    default void hello() { }
+                }
+                """);
+        Files.writeString(srcDir.resolve("Caller.java"), """
+                package com.example;
+                public class Caller {
+                    void go() {
+                        new Greeter() { public void greet() { } }.hello();
+                    }
+                }
+                """);
+        ProjectIndex index = build(srcDir, tmp, "Greeter.java", "Caller.java");
+
+        CallChainAnalyzer.Result r = traceWithQuery(index, "com.example.Greeter",
+                "com.example.Greeter", "hello");
+        assertTrue(r.found());
+        assertTrue(callerClasses(r.root()).contains("com.example.Caller"),
+                "the anonymous class is a Greeter, so its hello() call must be a caller: "
+                        + r.root().toJson());
+    }
 }

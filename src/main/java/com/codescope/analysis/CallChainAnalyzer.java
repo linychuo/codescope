@@ -59,6 +59,12 @@ public final class CallChainAnalyzer {
      * (0 = the target only, 1 = direct callers, ...).
      */
     public CallChainAnalyzer(int maxNodes, int maxDepth) {
+        if (maxNodes < 1) {
+            throw new IllegalArgumentException("maxNodes must be >= 1; got " + maxNodes);
+        }
+        if (maxDepth < 0) {
+            throw new IllegalArgumentException("maxDepth must be >= 0; got " + maxDepth);
+        }
         this.maxNodes = maxNodes;
         this.maxDepth = maxDepth;
     }
@@ -175,7 +181,10 @@ public final class CallChainAnalyzer {
             // expand — a leaf sitting exactly on the boundary should not
             // be reported as truncated.
             if (f.depth >= maxDepth) {
-                if (hasAnyCaller(index, f.key)) {
+                // maxDepth == 0 means the caller asked for the target only;
+                // a depth marker there would contradict the documented
+                // "0 returns only the target" contract.
+                if (maxDepth > 0 && hasAnyCaller(index, f.key)) {
                     f.node.addChild(CallNode.depthMarker(
                             f.key.declaringClass, f.key.methodName, f.key.arity));
                 }
@@ -251,10 +260,9 @@ public final class CallChainAnalyzer {
                     }
                     continue;
                 }
-                if (collected.size() >= MAX_CALLERS_PER_FRAME) {
-                    hidden++;
-                    continue;
-                }
+                // Dedup before the fan-out cap: a caller already recorded
+                // (root-level across seeds, or via another related key) must
+                // not consume a slot or inflate `hidden`.
                 // Direct-caller dedup ONLY applies at the root level
                 // (isRoot=true) when multiple seeds share the same
                 // caller. Below the root each path has its own
@@ -265,7 +273,12 @@ public final class CallChainAnalyzer {
                 // relatedMethods) doesn't show up twice as a child
                 // of this frame.
                 if (!f.localCallersSeen.add(caller)) continue;
-                if (!collected.add(caller)) continue;
+                if (collected.contains(caller)) continue;
+                if (collected.size() >= MAX_CALLERS_PER_FRAME) {
+                    hidden++;
+                    continue;
+                }
+                collected.add(caller);
                 ProjectIndex.SourceLoc loc = index.declarationOf(caller);
                 if (!seenInTree.add(caller)) {
                     f.node.addChild(buildCallerNode(index, caller, loc, true));
@@ -301,6 +314,13 @@ public final class CallChainAnalyzer {
         // added to seenInTree), and reporting "No callers found" for it
         // would be wrong — the cycle IS the answer.
         if (root.callers.isEmpty()) {
+            // maxDepth == 0 means the caller explicitly asked for the target
+            // only; an empty tree is the requested shape, not a "no callers"
+            // answer.
+            if (maxDepth == 0) {
+                return new Result(root, true,
+                        "OK; max_depth=0, only the target is shown.");
+            }
             return new Result(root, true,
                     "No callers found for '" + displayTarget.declaringClass + "#"
                             + displayTarget.methodName + "/" + displayTarget.arity
@@ -355,6 +375,10 @@ public final class CallChainAnalyzer {
     private static boolean hasAnyCaller(ProjectIndex index, MethodKey key) {
         for (MethodKey relatedKey : index.relatedMethods(key)) {
             if (!index.callersOfSet(relatedKey).isEmpty()) return true;
+            // Calls JDT could not resolve are real callers too; a boundary
+            // frame whose only callers are unresolved must still emit the
+            // "chain continues" marker.
+            if (!index.unresolvedCallersOf(relatedKey).isEmpty()) return true;
         }
         return false;
     }

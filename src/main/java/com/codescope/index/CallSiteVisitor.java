@@ -58,6 +58,12 @@ final class CallSiteVisitor extends ASTVisitor {
     // when the framework jar is not on the analysis classpath.
     private final Deque<Set<String>> callbackInterfaces = new ArrayDeque<>();
     private String packageName = "";
+    /**
+     * Library types whose supertype chain has already been written to
+     * {@code typeParents}. Dedupes the per-call-site receiver walk so a hot
+     * receiver (e.g. {@code java.util.List}) is only walked once per file.
+     */
+    private final Set<String> recordedLibraryHierarchies = new java.util.HashSet<>();
 
     CallSiteVisitor(ProjectIndex index, MethodHierarchyExtractor hierarchy, String file) {
         this.index = index;
@@ -493,6 +499,13 @@ final class CallSiteVisitor extends ASTVisitor {
         // any user-facing concept. Members declared inside them are
         // still attributed to the synthesized FQN for call-edge
         // correctness, so trace_callers works for them.
+        //
+        // Their supertype still has to be recorded: an anonymous class
+        // that does not override an interface method is bound to the
+        // interface declaration with the anonymous FQN as the receiver,
+        // and without the edge the receiver filter drops those callers
+        // (same root cause as the library-hierarchy gap).
+        recordTypeHierarchyFromBinding(fqn, b);
         return true;
     }
 
@@ -794,7 +807,9 @@ final class CallSiteVisitor extends ASTVisitor {
         if (expr == null) return currentReceiverClass();
         ITypeBinding tb = expr.resolveTypeBinding();
         if (tb == null) return null;
-        return eraseTypeArgs(MethodHierarchyExtractor.fqnFromBinding(tb.getErasure()));
+        ITypeBinding erasure = tb.getErasure();
+        recordLibraryHierarchy(erasure);
+        return eraseTypeArgs(MethodHierarchyExtractor.fqnFromBinding(erasure));
     }
 
     /** As {@link #receiverTypeOf(Expression)}, for a {@code Type::m} reference. */
@@ -802,7 +817,48 @@ final class CallSiteVisitor extends ASTVisitor {
         if (type == null) return currentReceiverClass();
         ITypeBinding tb = type.resolveBinding();
         if (tb == null) return null;
-        return eraseTypeArgs(MethodHierarchyExtractor.fqnFromBinding(tb.getErasure()));
+        ITypeBinding erasure = tb.getErasure();
+        recordLibraryHierarchy(erasure);
+        return eraseTypeArgs(MethodHierarchyExtractor.fqnFromBinding(erasure));
+    }
+
+    /**
+     * Records the supertype chain of a library type that appears as a call
+     * site's receiver static type.
+     *
+     * <p>{@link #recordTypeHierarchyFromBinding} only enters <em>project</em>
+     * types as children, so a library type's own parents (e.g. {@code
+     * java.util.List -> java.util.Collection -> java.lang.Iterable}) were
+     * never written. Without those edges {@code isSubtypeOf} between two
+     * library types is always false, and the receiver filter in
+     * {@code CallChainAnalyzer} silently drops real callers of inherited
+     * library-interface methods (query {@code Collection#toArray}, receiver
+     * {@code List} -> empty chain).
+     *
+     * <p>Only receiver types actually seen are walked, which bounds the
+     * growth of the type-hierarchy graph to the library types the project
+     * really uses.
+     */
+    private void recordLibraryHierarchy(ITypeBinding binding) {
+        if (binding == null || binding.isFromSource()) return;
+        String fqn = eraseTypeArgs(MethodHierarchyExtractor.fqnFromBinding(binding));
+        if (fqn == null || fqn.isEmpty() || !recordedLibraryHierarchies.add(fqn)) return;
+        ITypeBinding superclass = binding.getSuperclass();
+        if (superclass != null) {
+            String p = eraseTypeArgs(MethodHierarchyExtractor.fqnFromBinding(superclass));
+            if (p != null && !p.isEmpty()) {
+                index.recordTypeHierarchy(fqn, p);
+                recordLibraryHierarchy(superclass);
+            }
+        }
+        for (ITypeBinding iface : binding.getInterfaces()) {
+            if (iface == null) continue;
+            String p = eraseTypeArgs(MethodHierarchyExtractor.fqnFromBinding(iface));
+            if (p != null && !p.isEmpty()) {
+                index.recordTypeHierarchy(fqn, p);
+                recordLibraryHierarchy(iface);
+            }
+        }
     }
 
     /**

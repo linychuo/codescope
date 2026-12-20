@@ -31,7 +31,14 @@ final class IndexFingerprint {
      */
     private static final String VERSION = "codescope-index-v2";
 
-    private static final int MAX_DEPTH = 12;
+    /**
+     * Directory-walk depth for the fingerprint. Unbounded on purpose: the
+     * loader indexes every {@code .java} under a source root with no depth
+     * cap, so a fixed fingerprint depth made edits to deeply nested files
+     * invisible to the cache key (stale index). The walk still prunes
+     * {@code target/}-style build output and hidden directories.
+     */
+    private static final int MAX_DEPTH = Integer.MAX_VALUE;
 
     private IndexFingerprint() {}
 
@@ -54,23 +61,22 @@ final class IndexFingerprint {
             collectFiles(projectRoot, files, generated);
             files.sort(Comparator.comparing(Path::toString));
 
-            // Sources and mapper XML: path + mtime + size is enough to
-            // detect edits without hashing every file's content. Generated
-            // sources are the exception — they are rewritten on every build,
-            // so a byte-identical regeneration must not invalidate the
-            // cache; hash their content instead.
+            // Sources and mapper XML: hash the content, not just path +
+            // mtime + size. Same-size, same-mtime edits (a restored mtime,
+            // some refactoring tools) would otherwise leave the cache key
+            // unchanged and serve a stale index. Content hashing is the
+            // only signal that always tracks the bytes the indexer reads.
+            // Generated sources are included the same way; the previous
+            // "generated files are rewritten on every build" concern is
+            // handled by the fingerprint also covering their inputs (pom,
+            // classpath) — and a regenerated-but-identical file produces
+            // the same digest either way.
             for (Path p : files) {
                 String name = p.getFileName().toString();
                 if (name.endsWith(".java") || name.endsWith(".xml")) {
                     md.update(projectRoot.relativize(p).toString()
                             .getBytes(StandardCharsets.UTF_8));
-                    if (generated.contains(p)) {
-                        md.update(Files.readAllBytes(p));
-                    } else {
-                        md.update(Long.toString(Files.getLastModifiedTime(p).toMillis())
-                                .getBytes(StandardCharsets.UTF_8));
-                        md.update(Long.toString(Files.size(p)).getBytes(StandardCharsets.UTF_8));
-                    }
+                    md.update(Files.readAllBytes(p));
                 }
             }
             // Pom contents: a dependency change does not always move the
@@ -136,7 +142,12 @@ final class IndexFingerprint {
                             if (name.startsWith(".") || name.equals("node_modules")) {
                                 return java.nio.file.FileVisitResult.SKIP_SUBTREE;
                             }
-                            if (name.equals("target") || name.equals("build")) {
+                            // Only {@code target/} is pruned. {@code build/}
+                            // is deliberately NOT: the loader indexes Gradle
+                            // {@code build/generated-sources/...} trees, so a
+                            // fingerprint that skipped {@code build/} would
+                            // miss edits to files the index actually contains.
+                            if (name.equals("target")) {
                                 // ProjectLoader deliberately indexes
                                 // annotation-processor output under
                                 // target/generated-sources (MapStruct, JAXB,

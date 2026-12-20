@@ -54,9 +54,15 @@ public final class MapperXmlIndexer {
     private static final Set<String> INDEXED_TYPES =
             Set.of("select", "insert", "update", "delete", "sql", "resultMap");
 
-    /** {@code <include refid="…"/>} (both the explicit-close and self-closing spellings). */
+    /**
+     * {@code <include refid="…"/>} / {@code <include refid="…"></include>},
+     * accepting single or double quotes and any other attributes around
+     * {@code refid}. Unmatched spellings are left in the SQL verbatim rather
+     * than deleted ({@code appendTail}), so a too-narrow pattern degrades to
+     * "tag not expanded" instead of silently dropping text.
+     */
     private static final Pattern INCLUDE_PATTERN =
-            Pattern.compile("<include\\s+refid=\"([^\"]+)\"\\s*(?:></include>|/>)");
+            Pattern.compile("<include\\b[^>]*?\\brefid\\s*=\\s*[\"']([^\"']+)[\"'][^>]*?(?:/>|></include>)");
 
     private final ProjectIndex index;
     private final Path projectRoot;
@@ -118,15 +124,19 @@ public final class MapperXmlIndexer {
     }
 
     /**
-     * Excludes build output, VCS, hidden directories, and — when
-     * {@code includeTests} is false — test trees. Evaluated on the path
-     * <em>relative to the project root</em> so a project that lives under a
-     * hidden directory (e.g. {@code ~/.cache/proj}) is still scanned.
+     * Excludes VCS/hidden directories, Maven {@code target/}, and {@code
+     * node_modules}; and — when {@code includeTests} is false — test trees.
+     * Evaluated on the path <em>relative to the project root</em> so a
+     * project that lives under a hidden directory (e.g. {@code
+     * ~/.cache/proj}) is still scanned.
      *
-     * <p>A test tree is recognized by a {@code test} segment immediately
-     * followed by {@code java} or {@code resources} (the Maven layout the
-     * Java source walk uses), so a main resource folder that merely
-     * contains a {@code test} subdirectory is not skipped.
+     * <p>{@code build/} is deliberately NOT excluded: the Java source walk
+     * (and the fingerprint) index Gradle {@code build/generated-sources/...}
+     * trees, so excluding it here would drop mapper XML the rest of the
+     * index sees. A test tree is recognized by a {@code test} segment
+     * immediately followed by {@code java} or {@code resources} (the Maven
+     * layout the Java source walk uses), so a main resource folder that
+     * merely contains a {@code test} subdirectory is not skipped.
      */
     private boolean isScanCandidate(Path p, boolean includeTests) {
         Path rel;

@@ -107,9 +107,15 @@ public final class ProjectIndexCache {
                 if (!refresh) {
                     ProjectIndex cached = entries.get(key);
                     if (cached != null) return cached;
-                } else {
-                    entries.remove(key);
                 }
+                // refresh=true deliberately keeps the current entry visible
+                // until the rebuild succeeds. Evicting first would leave the
+                // cache empty when the rebuild throws, so the next
+                // refresh=false call would fall through to the stale on-disk
+                // entry; the caller would get an old index after believing a
+                // rebuild had happened. Keeping the last-known-good entry
+                // (and still propagating the exception) is the safer failure
+                // mode.
             }
             ProjectIndex built = buildIndex(key, refresh);
             // No raced-insert check: this thread holds the per-key lock and

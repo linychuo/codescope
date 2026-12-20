@@ -280,4 +280,55 @@ class ProjectLoaderTest {
             }
         }
     }
+
+    @Test
+    void singleLinePomWithParentIsDetected(@TempDir Path root) throws IOException {
+        // A legal pom can be a single line; the old line-based
+        // hasParentSection check only matched a line that *started* with
+        // "<parent>", so it missed this and stopped the aggregator walk.
+        Path child = Files.createDirectories(root.resolve("child"));
+        writePom(root);
+        Files.writeString(root.resolve("pom.xml"),
+                "<?xml version=\"1.0\"?><project xmlns=\"http://maven.apache.org/POM/4.0.0\">"
+                        + "<modelVersion>4.0.0</modelVersion>"
+                        + "<groupId>x</groupId><artifactId>parent</artifactId><version>1</version>"
+                        + "<packaging>pom</packaging><modules><module>child</module></modules>"
+                        + "</project>");
+        Files.writeString(child.resolve("pom.xml"),
+                "<?xml version=\"1.0\"?><project xmlns=\"http://maven.apache.org/POM/4.0.0\">"
+                        + "<modelVersion>4.0.0</modelVersion>"
+                        + "<groupId>x</groupId><artifactId>child</artifactId><version>1</version>"
+                        + "<parent><groupId>x</groupId><artifactId>parent</artifactId>"
+                        + "<version>1</version></parent></project>");
+
+        assertEquals(root.toAbsolutePath().normalize(),
+                ProjectLoader.discoverEffectiveRoot(child).toAbsolutePath().normalize(),
+                "a single-line <parent> declaration must still walk up to the aggregator");
+    }
+
+    @Test
+    void emptyRelativePathDisablesLocalLookup(@TempDir Path root) throws IOException {
+        // <relativePath/> is Maven's "do not look for the parent locally".
+        // It must be distinguished from an absent <relativePath>, which uses
+        // the ../pom.xml default.
+        Path child = Files.createDirectories(root.resolve("child"));
+        writePom(root);
+        Files.writeString(root.resolve("pom.xml"),
+                "<?xml version=\"1.0\"?><project xmlns=\"http://maven.apache.org/POM/4.0.0\">"
+                        + "<modelVersion>4.0.0</modelVersion>"
+                        + "<groupId>x</groupId><artifactId>parent</artifactId><version>1</version>"
+                        + "<packaging>pom</packaging><modules><module>child</module></modules>"
+                        + "</project>");
+        Files.writeString(child.resolve("pom.xml"),
+                "<?xml version=\"1.0\"?><project xmlns=\"http://maven.apache.org/POM/4.0.0\">"
+                        + "<modelVersion>4.0.0</modelVersion>"
+                        + "<groupId>x</groupId><artifactId>child</artifactId><version>1</version>"
+                        + "<parent><groupId>x</groupId><artifactId>parent</artifactId>"
+                        + "<version>1</version><relativePath/></parent></project>");
+
+        assertEquals(child.toAbsolutePath().normalize(),
+                ProjectLoader.discoverEffectiveRoot(child).toAbsolutePath().normalize(),
+                "<relativePath/> must disable the local parent lookup rather than fall back to "
+                        + "../pom.xml");
+    }
 }

@@ -265,15 +265,17 @@ class CliTest {
     }
 
     @Test
-    void unknownSymbolKindExitsOne() {
+    void unknownSymbolKindExitsTwo() {
         Path project = Path.of(".").toAbsolutePath();
         if (!Files.isRegularFile(project.resolve("pom.xml"))) return;
         int code = Cli.run(new String[]{
                 "find-symbols", "x",
                 "--project", project.toString(),
                 "--kind", "bogus"});
-        assertEquals(1, code, "stderr: " + err);
-        assertTrue(err.toString().contains("Unknown kind"),
-                "expected 'Unknown kind' in stderr, got: " + err);
+        // A bad flag value is a usage error (exit 2), consistent with every
+        // other invalid option value, not a tool error (exit 1).
+        assertEquals(2, code, "stderr: " + err);
+        assertTrue(err.toString().contains("--kind"),
+                "expected the kind option in stderr, got: " + err);
     }
 }

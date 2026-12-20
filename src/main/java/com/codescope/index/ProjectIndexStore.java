@@ -102,6 +102,23 @@ public final class ProjectIndexStore {
         if (!Files.isRegularFile(file)) return null;
         try (ObjectInputStream in = new ObjectInputStream(
                 new BufferedInputStream(Files.newInputStream(file)))) {
+            // The cache lives in a shared, user-writable location
+            // (~/.cache/codescope). Restrict deserialization to the classes
+            // this program actually persists so a tampered cache file cannot
+            // be used as a gadget chain.
+            in.setObjectInputFilter(new java.io.ObjectInputFilter() {
+                @Override
+                public java.io.ObjectInputFilter.Status checkInput(java.io.ObjectInputFilter.FilterInfo info) {
+                    Class<?> clazz = info.serialClass();
+                    if (clazz == null) return java.io.ObjectInputFilter.Status.ALLOWED;
+                    String name = clazz.getName();
+                    if (name.startsWith("com.codescope.") || name.startsWith("java.")
+                            || name.startsWith("[")) {
+                        return java.io.ObjectInputFilter.Status.ALLOWED;
+                    }
+                    return java.io.ObjectInputFilter.Status.REJECTED;
+                }
+            });
             Object o = in.readObject();
             return o instanceof ProjectIndex index ? index : null;
         } catch (IOException | ClassNotFoundException | RuntimeException e) {

@@ -245,7 +245,10 @@ public final class MethodHierarchyExtractor {
             // no-op (forward pass already skipped them) or a
             // regression (forward pass correctly skipped them for
             // private/static, we'd wrongly add them back).
-            if (mMods == 0) continue;
+            // "Unrecorded" is a separate fact from "package-private":
+            // a real package-private method has modifier bits 0, so test
+            // hasRecordedModifiers rather than == 0.
+            if (!index.hasRecordedModifiers(m)) continue;
             if (org.eclipse.jdt.core.dom.Modifier.isPrivate(mMods)) continue;
             if (org.eclipse.jdt.core.dom.Modifier.isStatic(mMods)) continue;
             if (index.isConstructor(m)) continue;
@@ -263,8 +266,8 @@ public final class MethodHierarchyExtractor {
                     java.util.Set<MethodKey> candidates = index.methodsInClassWithSignature(sub, m.methodName, m.arity);
                     if (candidates.isEmpty()) continue;
                     for (MethodKey candidate : candidates) {
+                        if (!index.hasRecordedModifiers(candidate)) continue;
                         int cMods = index.modifiersOf(candidate);
-                        if (cMods == 0) continue;
                         if (org.eclipse.jdt.core.dom.Modifier.isPrivate(cMods)) continue;
                         if (org.eclipse.jdt.core.dom.Modifier.isStatic(cMods)) continue;
                         if (index.isConstructor(candidate)) continue;

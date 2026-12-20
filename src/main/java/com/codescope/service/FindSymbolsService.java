@@ -121,7 +121,12 @@ public final class FindSymbolsService {
         if (offset < 0) {
             throw new FindSymbolsException("offset must be >= 0; got " + offset + ".");
         }
-        int effectiveLimit = Math.max(1, Math.min(limit, MAX_LIMIT));
+        // Match FindCallSitesService: a non-positive limit is a caller bug,
+        // not something to silently coerce to 1.
+        if (limit < 1) {
+            throw new FindSymbolsException("limit must be >= 1; got " + limit + ".");
+        }
+        int effectiveLimit = Math.min(limit, MAX_LIMIT);
 
         ProjectIndex index = ProjectIndexCache.validateAndLoad(
                 indexCache, projectRoot, refresh, includeTests, FindSymbolsException::new);

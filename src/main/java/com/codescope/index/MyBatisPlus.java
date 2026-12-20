@@ -100,16 +100,29 @@ final class MyBatisPlus {
 
     /**
      * The project service interface a {@code XxxServiceImpl} implements
-     * (the direct super-interface that is neither {@code IService} nor a
-     * library type), or null if there is none.
+     * (the super-interface that is neither {@code IService} nor a library
+     * type), or null if there is none. Walks inherited interfaces too: a
+     * project base class commonly declares {@code BaseServiceImpl<M,E>
+     * implements XxxService} and the concrete impl only extends it, so the
+     * service interface is not on the leaf's direct interface list.
      */
     private static ITypeBinding findProjectInterface(ITypeBinding typeBinding) {
+        return findProjectInterface(typeBinding, new java.util.HashSet<>());
+    }
+
+    private static ITypeBinding findProjectInterface(ITypeBinding typeBinding,
+                                                     java.util.Set<String> visited) {
+        if (typeBinding == null) return null;
+        String self = typeBinding.getErasure().getQualifiedName();
+        if (self != null && !visited.add(self)) return null;
         for (ITypeBinding iface : typeBinding.getInterfaces()) {
             String fqn = iface.getErasure().getQualifiedName();
             if (I_SERVICE.equals(fqn)) continue;
             if (iface.isFromSource()) return iface;
+            ITypeBinding nested = findProjectInterface(iface, visited);
+            if (nested != null) return nested;
         }
-        return null;
+        return findProjectInterface(typeBinding.getSuperclass(), visited);
     }
 
     /**

@@ -198,15 +198,12 @@ final class EntryPoints {
                 // Recovery-mode binding resolution can throw; the written
                 // name fallback below still applies.
             }
-            String fqn = tb == null ? null : tb.getQualifiedName();
-            if (fqn != null && !fqn.isEmpty()) {
-                String kind = BY_FQN.get(fqn);
-                if (kind != null) return kind;
-            }
+            String kind = kindOfType(tb, new java.util.HashSet<>());
+            if (kind != null) return kind;
             String written = writtenSimpleName(a);
             if (written != null) {
-                String kind = BY_SIMPLE_NAME.get(written);
-                if (kind != null) return kind;
+                String k = BY_SIMPLE_NAME.get(written);
+                if (k != null) return k;
             }
         }
         return null;
@@ -216,14 +213,34 @@ final class EntryPoints {
         if (annotations == null) return null;
         for (IAnnotationBinding ab : annotations) {
             if (ab == null) continue;
-            ITypeBinding tb = ab.getAnnotationType();
-            String fqn = tb == null ? null : tb.getQualifiedName();
-            if (fqn != null && !fqn.isEmpty()) {
-                String kind = BY_FQN.get(fqn);
-                if (kind != null) return kind;
-            }
-            String kind = BY_SIMPLE_NAME.get(simpleName(ab.getName()));
+            String kind = kindOfType(ab.getAnnotationType(), new java.util.HashSet<>());
             if (kind != null) return kind;
+            String k = BY_SIMPLE_NAME.get(simpleName(ab.getName()));
+            if (k != null) return k;
+        }
+        return null;
+    }
+
+    /**
+     * Matches an annotation type against {@link #BY_FQN} / {@link
+     * #BY_SIMPLE_NAME}, then recurses into its meta-annotations so a
+     * composite annotation (<code>&#64;MyTx</code> meta-annotated with
+     * <code>&#64;Transactional</code>, <code>&#64;MyController</code> with
+     * <code>&#64;RequestMapping</code>) is recognized. Bounded by a visited
+     * set of annotation FQNs.
+     */
+    private static String kindOfType(ITypeBinding annotationType, Set<String> visited) {
+        if (annotationType == null) return null;
+        String fqn = annotationType.getQualifiedName();
+        if (fqn == null || fqn.isEmpty() || !visited.add(fqn)) return null;
+        String kind = BY_FQN.get(fqn);
+        if (kind != null) return kind;
+        kind = BY_SIMPLE_NAME.get(simpleName(fqn));
+        if (kind != null) return kind;
+        for (IAnnotationBinding meta : annotationType.getAnnotations()) {
+            if (meta == null) continue;
+            String k = kindOfType(meta.getAnnotationType(), visited);
+            if (k != null) return k;
         }
         return null;
     }
@@ -271,8 +288,9 @@ final class EntryPoints {
                     // Recovery-mode binding resolution can throw; the
                     // written name fallback still applies.
                 }
-                String fqn = tb == null ? null : tb.getQualifiedName();
-                if (fqn != null && !fqn.isEmpty() && fqns.contains(fqn)) return true;
+                if (annotationMatches(tb, fqns, simpleNames, new java.util.HashSet<>())) {
+                    return true;
+                }
                 String written = writtenSimpleName(a);
                 if (written != null && simpleNames.contains(written)) return true;
             }
@@ -280,10 +298,32 @@ final class EntryPoints {
         if (modelAnnotations != null) {
             for (IAnnotationBinding ab : modelAnnotations) {
                 if (ab == null) continue;
-                ITypeBinding tb = ab.getAnnotationType();
-                String fqn = tb == null ? null : tb.getQualifiedName();
-                if (fqn != null && !fqn.isEmpty() && fqns.contains(fqn)) return true;
+                if (annotationMatches(ab.getAnnotationType(), fqns, simpleNames,
+                        new java.util.HashSet<>())) {
+                    return true;
+                }
                 if (simpleNames.contains(simpleName(ab.getName()))) return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * True if {@code annotationType} or any meta-annotation it carries
+     * matches, so a composite <code>&#64;MyTx</code> meta-annotated with
+     * <code>&#64;Transactional</code> is still a transactional boundary.
+     */
+    private static boolean annotationMatches(ITypeBinding annotationType, Set<String> fqns,
+                                             Set<String> simpleNames, Set<String> visited) {
+        if (annotationType == null) return false;
+        String fqn = annotationType.getQualifiedName();
+        if (fqn == null || fqn.isEmpty() || !visited.add(fqn)) return false;
+        if (fqns.contains(fqn)) return true;
+        if (simpleNames.contains(simpleName(fqn))) return true;
+        for (IAnnotationBinding meta : annotationType.getAnnotations()) {
+            if (meta != null
+                    && annotationMatches(meta.getAnnotationType(), fqns, simpleNames, visited)) {
+                return true;
             }
         }
         return false;

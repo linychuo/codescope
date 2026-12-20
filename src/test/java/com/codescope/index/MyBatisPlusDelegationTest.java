@@ -263,6 +263,40 @@ class MyBatisPlusDelegationTest {
                 "an unrelated receiver must not match");
     }
 
+    @Test
+    void calleeWithoutReceiverDoesNotInheritSiblingReceiverDelegation() {
+        // M1: the root frame calls helper on a MyService receiver; helper
+        // calls getOne with no recorded receiver. The receiver-less callee
+        // must not inherit the ancestor frame's receiver and pick up a
+        // delegation the call path can never reach.
+        ProjectIndex index = new ProjectIndex();
+        MethodKey run = new MethodKey("com.example.Facade", "run", 0, List.of());
+        MethodKey helper = new MethodKey("com.example.Facade", "helper", 1,
+                List.of("java.lang.Object"));
+        MethodKey getOne = new MethodKey(MyBatisPlus.I_SERVICE, "getOne", 1,
+                List.of("java.io.Serializable"));
+        MethodKey otherMapper = new MethodKey("com.example.MyOtherMapper", "selectOne", 1,
+                List.of("java.io.Serializable"));
+        for (MethodKey k : List.of(run, helper, getOne, otherMapper)) {
+            index.putDeclaration(k, new ProjectIndex.SourceLoc("F.java", 1));
+        }
+        index.recordInvocation(run, helper);
+        index.recordCallSite(run, helper, new ProjectIndex.SourceLoc("F.java", 2),
+                "com.example.MyService");
+        index.recordInvocation(helper, getOne);   // no call site → no receiver
+        index.recordDelegation(getOne, "com.example.MyService", otherMapper);
+
+        com.codescope.analysis.CalleeChainAnalyzer.Result r =
+                new com.codescope.analysis.CalleeChainAnalyzer().traceCallees(
+                        index, run, List.of(run), "com.example.Facade");
+        String json = r.root().toJson(null, "callees").toString();
+        assertTrue(json.contains("com.example.Facade#helper/1"),
+                "the helper frame must be present, got: " + json);
+        assertFalse(json.contains("com.example.MyOtherMapper"),
+                "a callee with no recorded receiver must not inherit the ancestor frame's "
+                        + "receiver and attach a sibling mapper, got: " + json);
+    }
+
     private static com.codescope.analysis.CallNode find(
             com.codescope.analysis.CallNode node, String signature) {
         if (signature.equals(node.signature)) return node;

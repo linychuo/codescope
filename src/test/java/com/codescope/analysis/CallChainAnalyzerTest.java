@@ -424,18 +424,18 @@ class CallChainAnalyzerTest {
 
     @Test
     void maxDepthZeroReturnsOnlyTheTarget() {
-        // Issue #9: depth control. maxDepth=0 must not expand any caller
-        // level — the root is the whole tree, with a depth marker saying
-        // the chain continues.
+        // maxDepth=0 returns only the target: no caller nodes and no depth
+        // marker — the caller asked for exactly this shape, so a marker
+        // would contradict the documented contract.
         MethodKey leaf = mustResolve(index, "com.example.Target", "leaf");
         CallChainAnalyzer analyzer =
                 new CallChainAnalyzer(CallChainAnalyzer.DEFAULT_MAX_NODES, 0);
         CallChainAnalyzer.Result r = analyzer.traceCallers(index, leaf);
         assertTrue(r.found());
-        assertEquals(1, r.root().callers.size(),
-                "maxDepth=0 should emit exactly one depth marker, got: " + r.root().callers);
-        assertTrue(r.root().callers.get(0).truncated,
-                "the marker must be flagged as a depth truncation");
+        assertTrue(r.root().callers.isEmpty(),
+                "maxDepth=0 must not expand any caller level, got: " + r.root().callers);
+        assertTrue(r.message().contains("max_depth=0"),
+                "message should state the cap, got: " + r.message());
     }
 
     @Test

@@ -117,7 +117,11 @@ public final class MvnCliDependencyResolver implements DependencyResolver {
                         permits.acquire();
                     } catch (InterruptedException e) {
                         Thread.currentThread().interrupt();
-                        return List.<String>of();
+                        // Do not silently return an empty classpath: that
+                        // would drop this module's dependencies with no
+                        // diagnostic.
+                        throw new java.io.UncheckedIOException(new IOException(
+                                "interrupted while waiting for a Maven slot", e));
                     }
                     try {
                         return resolveViaMaven(module);
@@ -133,6 +137,13 @@ public final class MvnCliDependencyResolver implements DependencyResolver {
                     merged.addAll(f.get());
                 } catch (java.util.concurrent.ExecutionException e) {
                     Throwable c = e.getCause();
+                    // Stop waiting on the remaining modules: each is an
+                    // independent mvn invocation that can each run to the
+                    // full timeout, so a failure should not serialize the
+                    // rest.
+                    for (java.util.concurrent.Future<List<String>> g : futures) {
+                        g.cancel(true);
+                    }
                     if (failure == null) {
                         if (c instanceof IOException io) {
                             failure = withSiblingInstallHint(io, projectRoot);
@@ -144,6 +155,9 @@ public final class MvnCliDependencyResolver implements DependencyResolver {
                     }
                 } catch (InterruptedException e) {
                     Thread.currentThread().interrupt();
+                    for (java.util.concurrent.Future<List<String>> g : futures) {
+                        g.cancel(true);
+                    }
                     throw new IOException("interrupted while resolving modules", e);
                 }
             }
@@ -168,6 +182,11 @@ public final class MvnCliDependencyResolver implements DependencyResolver {
             for (String rel : model.getModules()) {
                 if (rel == null || rel.isBlank()) continue;
                 Path dir = projectRoot.resolve(rel).toAbsolutePath().normalize();
+                // A <module> may point outside the project tree
+                // (<module>../other</module>). Refuse it: running mvn over an
+                // arbitrary external directory is surprising and lets a
+                // malformed pom reach outside the project.
+                if (!dir.startsWith(projectRoot)) continue;
                 if (Files.isRegularFile(dir.resolve("pom.xml"))) out.add(dir);
             }
             return out;
@@ -325,7 +344,9 @@ public final class MvnCliDependencyResolver implements DependencyResolver {
         try {
             process.waitFor(5, TimeUnit.SECONDS);
         } catch (InterruptedException e) {
-            // Spurious wakeup; the process has already been signalled.
+            // Interrupted during the wait: restore the flag for the caller
+            // rather than swallowing it.
+            Thread.currentThread().interrupt();
         } finally {
             if (wasInterrupted) Thread.currentThread().interrupt();
         }

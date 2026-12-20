@@ -25,9 +25,6 @@ public final class Cli {
 
     private static final ObjectMapper RAW = new ObjectMapper();
     private static final ObjectMapper PRETTY = new ObjectMapper();
-    // One cache per CLI invocation so `trace-callers && find-symbols` in
-    // the same session rebuilds the index once, not twice.
-    private static final ProjectIndexCache SHARED_CACHE = new ProjectIndexCache();
 
     public static void main(String[] args) {
         System.exit(run(args));
@@ -74,7 +71,11 @@ public final class Cli {
         }
 
         try {
-            String json = dispatch(command, p);
+            // One cache per invocation so `trace-callers && find-symbols` in
+            // the same session rebuilds the index once, not twice. Not
+            // static: a shared LRU would leak state across run() calls (and
+            // across tests).
+            String json = dispatch(command, p, new ProjectIndexCache());
             System.out.println(pretty(json));
             return 0;
         } catch (TraceCallersService.TraceCallersException
@@ -95,19 +96,20 @@ public final class Cli {
         }
     }
 
-    private static String dispatch(String command, ParsedArgs p) throws Exception {
+    private static String dispatch(String command, ParsedArgs p, ProjectIndexCache cache)
+            throws Exception {
         return switch (command) {
             case "trace-callers" -> {
                 String cls = p.requirePos(0, "class");
                 String mth = p.requirePos(1, "method");
-                yield new TraceCallersService(SHARED_CACHE).traceCallersJson(
+                yield new TraceCallersService(cache).traceCallersJson(
                         cls, mth, p.arity, p.paramTypes, p.project, p.refresh, p.includeTests,
                         p.maxDepth);
             }
             case "trace-callees" -> {
                 String cls = p.requirePos(0, "class");
                 String mth = p.requirePos(1, "method");
-                yield new TraceCalleesService(SHARED_CACHE).traceCalleesJson(
+                yield new TraceCalleesService(cache).traceCalleesJson(
                         cls, mth, p.arity, p.paramTypes, p.project, p.refresh, p.includeTests,
                         p.maxDepth);
             }
@@ -117,13 +119,13 @@ public final class Cli {
                 // --limit is a page size here, not a hard cap: without it
                 // the whole (possibly large) result set is returned.
                 int limit = p.limitSet ? p.limit : Integer.MAX_VALUE;
-                yield new FindCallSitesService(SHARED_CACHE).findCallSitesJson(
+                yield new FindCallSitesService(cache).findCallSitesJson(
                         cls, mth, p.arity, p.paramTypes, p.project, p.refresh, p.includeTests,
                         p.offset, limit);
             }
             case "find-symbols" -> {
                 String q = p.requirePos(0, "query");
-                yield new FindSymbolsService(SHARED_CACHE).findSymbolsJson(
+                yield new FindSymbolsService(cache).findSymbolsJson(
                         q, p.kind, p.project, p.refresh, p.includeTests, p.limit, p.offset,
                         p.fuzzy);
             }
@@ -184,7 +186,15 @@ public final class Cli {
                 case "--fuzzy" -> { p.fuzzy = true; p.fuzzySet = true; i++; }
                 case "--kind" -> {
                     requireValue(args, i, "--kind");
-                    p.kind = args[++i];
+                    String k = args[++i];
+                    // Validate here, not in the service, so an unknown kind is
+                    // a usage error (exit 2) like every other bad flag value
+                    // rather than a tool error (exit 1).
+                    if (!FindSymbolsService.VALID_KINDS.contains(k)) {
+                        throw new UsageException("--kind must be one of "
+                                + FindSymbolsService.VALID_KINDS + ", got '" + k + "'");
+                    }
+                    p.kind = k;
                     p.kindSet = true;
                     i++;
                 }
@@ -267,6 +277,12 @@ public final class Cli {
     private static void requireValue(String[] args, int i, String opt) {
         if (i + 1 >= args.length) {
             throw new UsageException(opt + " requires a value");
+        }
+        // A following option is not a value: `--project --refresh` means the
+        // user forgot the project path, not that the project is literally
+        // named "--refresh".
+        if (args[i + 1].startsWith("--")) {
+            throw new UsageException(opt + " requires a value, got '" + args[i + 1] + "'");
         }
     }
 

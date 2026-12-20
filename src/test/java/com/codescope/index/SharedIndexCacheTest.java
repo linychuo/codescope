@@ -4,6 +4,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import com.codescope.service.FindSymbolsService;
 import com.codescope.service.TraceCallersService;
 import java.nio.file.Files;
@@ -88,6 +89,22 @@ class SharedIndexCacheTest {
         t1.join();
         t2.join();
         assertSame(r[0], r[1], "the same project must share one index instance");
+    }
+
+    @Test
+    void failedRefreshKeepsLastKnownGoodEntry(@TempDir Path tmp) throws Exception {
+        // N1: refresh evicts before building, so a build failure used to
+        // leave the cache empty and the next refresh=false call would fall
+        // through to a stale on-disk entry. The old entry must survive.
+        Path a = newMinimalProject(tmp, "a");
+        ProjectIndexCache cache = new ProjectIndexCache();
+        ProjectIndex first = cache.loadOrRebuild(a, false, false);
+        assertNotNull(first);
+        // Break the project so the rebuild fails.
+        Files.delete(a.resolve("pom.xml"));
+        assertThrows(RuntimeException.class, () -> cache.loadOrRebuild(a, true, false));
+        ProjectIndex after = cache.loadOrRebuild(a, false, false);
+        assertSame(first, after, "a failed refresh must not evict the last-known-good index");
     }
 
     private static Path newMinimalProject(Path tmp, String name) throws Exception {

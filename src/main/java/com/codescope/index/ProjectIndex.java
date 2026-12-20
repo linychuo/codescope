@@ -621,6 +621,16 @@ public final class ProjectIndex implements Serializable {
     }
 
     /**
+     * True if {@code method} has a recorded modifier bitmask. Distinct from
+     * {@link #modifiersOf} returning 0, because a genuinely package-private
+     * method also has modifier bits 0 — callers that skip "unrecorded" must
+     * use this rather than a {@code == 0} sentinel.
+     */
+    public boolean hasRecordedModifiers(MethodKey method) {
+        return declarationModifiers.containsKey(method);
+    }
+
+    /**
      * Records that {@code child} and {@code parent} belong to the same
      * method-hierarchy group — i.e. they have the same name + arity and
      * are linked by an implements / extends relationship through their
@@ -926,8 +936,13 @@ public final class ProjectIndex implements Serializable {
             String detailLower = s.detail.toLowerCase(Locale.ROOT);
             int di = detailLower.indexOf(needle);
             if (di >= 0) {
-                return new SymbolMatch(s, MatchKind.DETAIL,
-                        detailWindow(s.detail, di, needle.length()), 0);
+                // Same Unicode-fold guard as the name substring above: the
+                // index is into the lowercased text, so slicing the original
+                // is only valid when the fold preserved length.
+                String matched = detailLower.length() == s.detail.length()
+                        ? detailWindow(s.detail, di, needle.length())
+                        : s.detail;
+                return new SymbolMatch(s, MatchKind.DETAIL, matched, 0);
             }
         }
         if (fuzzy && Math.abs(name.length() - query.length()) <= maxDistance) {
@@ -1288,10 +1303,15 @@ public final class ProjectIndex implements Serializable {
                 throw new AmbiguousMethodException(startClass, methodName, arity, paramTypes);
             }
             if (!hits.isEmpty()) return hits.get(0);
-            // Walk one level up.
+            // Walk one level up. Sort the parents so the BFS order — and
+            // therefore the "first match wins" result for a diamond (two
+            // supertypes both declaring the method) — is deterministic;
+            // supertypesOf returns an unordered set.
             Set<String> parents = supertypesOf(cls);
             if (parents != null) {
-                for (String p : parents) {
+                List<String> ordered = new ArrayList<>(parents);
+                Collections.sort(ordered);
+                for (String p : ordered) {
                     if (visited.add(p)) queue.addLast(p);
                 }
             }
@@ -1438,34 +1458,40 @@ public final class ProjectIndex implements Serializable {
                 calls.keySet(), className, methodName, arity, paramTypes);
         out.addAll(hits);
         // Ancestor-walk pass (issue #3 sub-interface scenario): the
-        // user's className is a sub-interface (e.g. ISub) that
-        // inherits the method from a supertype (e.g. IBase), so no
-        // call edge was ever recorded under ISub. JDT binds the call
-        // to IBase#m and the calls map stores it under IBase#m. Walk
-        // the type hierarchy upward from `className` and gather every
-        // matching key. Each ancestor can contribute multiple keys
-        // (different overloads / parameterizations) — union them all.
-        if (out.isEmpty()) {
-            java.util.Deque<String> queue = new java.util.ArrayDeque<>();
-            java.util.Set<String> visited = new java.util.HashSet<>();
-            queue.addLast(className);
-            visited.add(className);
-            while (!queue.isEmpty()) {
-                String cls = queue.removeFirst();
-                // Per-ancestor strict + FQN-suffix match. The helper's
-                // internal strict.isEmpty() check is what gives us the
-                // per-iteration semantics (a strict hit on one ancestor
-                // does not suppress the suffix pass on the next — the
-                // regression targeted by
-                // ProjectIndexFindInvokedKeysTest).
-                List<MethodKey> ancestorHits = matchStrictThenSuffix(
-                        calls.keySet(), cls, methodName, arity, paramTypes);
-                out.addAll(ancestorHits);
-                Set<String> parents = supertypesOf(cls);
-                if (parents != null) {
-                    for (String p : parents) {
-                        if (visited.add(p)) queue.addLast(p);
-                    }
+        // user's className is a sub-interface (e.g. ISub) that inherits the
+        // method from a supertype (e.g. IBase), so the call edge may have
+        // been recorded under IBase#m. Walk the type hierarchy upward from
+        // `className` and gather every matching key. Each ancestor can
+        // contribute multiple keys (different overloads / parameterizations)
+        // — union them all.
+        //
+        // Always run, not only when the strict match was empty: ISub may
+        // declare its own override (recorded under ISub#m) while callers
+        // through the inherited declaration are recorded under IBase#m, and
+        // both are real callers of the queried method.
+        java.util.Deque<String> queue = new java.util.ArrayDeque<>();
+        java.util.Set<String> visited = new java.util.HashSet<>();
+        visited.add(className);
+        Set<String> directParents = supertypesOf(className);
+        if (directParents != null) {
+            for (String p : directParents) {
+                if (p != null && visited.add(p)) queue.addLast(p);
+            }
+        }
+        while (!queue.isEmpty()) {
+            String cls = queue.removeFirst();
+            // Per-ancestor strict + FQN-suffix match. The helper's internal
+            // strict.isEmpty() check is what gives us the per-iteration
+            // semantics (a strict hit on one ancestor does not suppress the
+            // suffix pass on the next — the regression targeted by
+            // ProjectIndexFindInvokedKeysTest).
+            List<MethodKey> ancestorHits = matchStrictThenSuffix(
+                    calls.keySet(), cls, methodName, arity, paramTypes);
+            out.addAll(ancestorHits);
+            Set<String> parents = supertypesOf(cls);
+            if (parents != null) {
+                for (String p : parents) {
+                    if (p != null && visited.add(p)) queue.addLast(p);
                 }
             }
         }

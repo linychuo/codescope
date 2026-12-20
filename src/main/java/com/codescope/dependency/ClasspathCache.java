@@ -66,17 +66,27 @@ final class ClasspathCache {
         }
     }
 
-    /** Returns the cached classpath, or null on a miss / unreadable entry. */
+    /**
+     * Returns the cached classpath, or null on a miss / unreadable entry.
+     * A hit whose entries have since disappeared from disk (a pruned local
+     * repository, a deleted {@code target/classes}) is treated as a miss, so
+     * the caller re-resolves instead of indexing against a phantom jar.
+     */
     static List<String> load(String fingerprint) {
         Path file = file(fingerprint);
         if (!Files.isRegularFile(file)) return null;
         try {
             String content = Files.readString(file, StandardCharsets.UTF_8).trim();
             if (content.isEmpty()) return List.of();
-            return Arrays.stream(content.split(java.util.regex.Pattern.quote(
+            List<String> entries = Arrays.stream(content.split(java.util.regex.Pattern.quote(
                             File.pathSeparator)))
+                    .map(String::trim)
                     .filter(s -> !s.isEmpty())
                     .toList();
+            for (String entry : entries) {
+                if (!Files.exists(Paths.get(entry))) return null;
+            }
+            return entries;
         } catch (IOException | RuntimeException e) {
             return null;
         }
@@ -183,7 +193,9 @@ final class ClasspathCache {
                         }
                     }))
                     .toList();
-            int excess = cached.size() + 1 - MAX_ENTRIES;
+            // `cached` already includes the entry just written (save moves it
+            // into place before calling this), so no +1 adjustment is needed.
+            int excess = cached.size() - MAX_ENTRIES;
             for (int i = 0; i < excess && i < cached.size(); i++) {
                 Files.deleteIfExists(cached.get(i));
             }

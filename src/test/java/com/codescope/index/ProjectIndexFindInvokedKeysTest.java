@@ -44,4 +44,23 @@ class ProjectIndexFindInvokedKeysTest {
                         + "suffix pass must not be skipped because A1's strict already added an entry. "
                         + "Got: " + out);
     }
+
+    @Test
+    void subInterfaceAndSuperInterfaceEdgesAreBothReturned() {
+        // M2: ISub extends IBase and both declare m(). Callers recorded under
+        // either key are real callers of "ISub#m"; the ancestor walk must run
+        // even when the strict match on ISub already produced a hit.
+        ProjectIndex idx = new ProjectIndex();
+        MethodKey iSubM = new MethodKey("com.example.ISub", "m", 0, List.of());
+        MethodKey iBaseM = new MethodKey("com.example.IBase", "m", 0, List.of());
+        idx.recordInvocation(new MethodKey("com.example.CallerA", "go", 0, List.of()), iSubM);
+        idx.recordInvocation(new MethodKey("com.example.CallerB", "go", 0, List.of()), iBaseM);
+        idx.recordTypeHierarchy("com.example.ISub", "com.example.IBase");
+
+        List<MethodKey> out = idx.findInvokedKeys("com.example.ISub", "m", 0, null);
+        assertTrue(out.contains(iSubM), "the ISub-declared edge must be present, got: " + out);
+        assertTrue(out.contains(iBaseM),
+                "the inherited IBase edge must also be present — polymorphic callers are lost "
+                        + "otherwise, got: " + out);
+    }
 }

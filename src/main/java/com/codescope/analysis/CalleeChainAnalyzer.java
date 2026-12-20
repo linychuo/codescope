@@ -65,6 +65,12 @@ public final class CalleeChainAnalyzer {
      * (0 = the target only, 1 = direct callees, ...).
      */
     public CalleeChainAnalyzer(int maxNodes, int maxDepth) {
+        if (maxNodes < 1) {
+            throw new IllegalArgumentException("maxNodes must be >= 1; got " + maxNodes);
+        }
+        if (maxDepth < 0) {
+            throw new IllegalArgumentException("maxDepth must be >= 0; got " + maxDepth);
+        }
         this.maxNodes = maxNodes;
         this.maxDepth = maxDepth;
     }
@@ -127,6 +133,10 @@ public final class CalleeChainAnalyzer {
                     f.node.addChild(CallNode.depthMarker(
                             f.key.declaringClass, f.key.methodName, f.key.arity));
                 }
+                // A boundary frame is still a mapper method; its SQL leaves
+                // are the answer to "what does this method execute" and must
+                // not be skipped just because the callee walk stopped here.
+                attachMapperStatements(index, f, sqlLeaves);
                 continue;
             }
             // Union of the callees over the frame key's hierarchy group, in
@@ -147,7 +157,6 @@ public final class CalleeChainAnalyzer {
             // be delegated only with the receivers it is actually invoked on:
             // unioning the receivers of sibling callees, or of ancestor
             // frames, attaches mappers the call path can never reach.
-            Set<String> frameReceivers = new java.util.HashSet<>();
             java.util.Map<MethodKey, Set<String>> calleeReceivers = new java.util.HashMap<>();
             for (MethodKey callee : frameCallees) {
                 Set<String> receivers = new java.util.HashSet<>();
@@ -158,19 +167,17 @@ public final class CalleeChainAnalyzer {
                     }
                 }
                 calleeReceivers.put(callee, receivers);
-                frameReceivers.addAll(receivers);
             }
-            // A frame reached through a framework entry point carries its
-            // receiver context down so a library frame with no project call
-            // sites can still resolve its delegation.
-            if (frameReceivers.isEmpty()) frameReceivers.addAll(f.receiverTypes);
             // Framework delegation, scoped to each callee's own receivers.
             // Kept out of the reverse call index so trace_callers on the
-            // mapper is not polluted by the library entry point.
+            // mapper is not polluted by the library entry point. A callee
+            // with no recorded receiver is skipped rather than delegated with
+            // a guessed/ancestor receiver set — a wrong delegation attaches
+            // unreachable mapper SQL to the tree.
             Set<MethodKey> delegated = new LinkedHashSet<>();
             for (MethodKey callee : frameCallees) {
                 Set<String> receivers = calleeReceivers.get(callee);
-                if (receivers.isEmpty()) receivers = f.receiverTypes;
+                if (receivers == null || receivers.isEmpty()) continue;
                 for (String receiver : receivers) {
                     MethodKey target = index.delegationOf(callee, receiver);
                     if (target != null) delegated.add(target);
@@ -209,7 +216,8 @@ public final class CalleeChainAnalyzer {
                 // types travel down so a framework delegation resolved one
                 // level below still knows which service was invoked.
                 queue.addLast(new PathFrame(callee, child, childAncestors, f.depth + 1, false,
-                        callee.declaringClass, frameReceivers));
+                        callee.declaringClass,
+                        calleeReceivers.getOrDefault(callee, java.util.Set.of())));
                 nodes++;
                 if (nodes >= maxNodes) {
                     root.markNodeCapTruncated();
@@ -226,14 +234,7 @@ public final class CalleeChainAnalyzer {
             // implementation is its XML statement(s). Attach them as leaves
             // so `trace_callees` answers "what does this mapper method
             // actually execute?".
-            for (ProjectIndex.MapperStatement st
-                    : index.mapperStatementsFor(f.key.declaringClass, f.key.methodName)) {
-                CallNode sqlNode = new CallNode(
-                        st.namespace(), st.id(), 0, st.file(), st.line());
-                sqlNode.markSql(st.type(), st.sql());
-                f.node.addChild(sqlNode);
-                sqlLeaves[0]++;
-            }
+            attachMapperStatements(index, f, sqlLeaves);
         }
         if (root.callers.isEmpty()) {
             return new Result(root, true,
@@ -276,6 +277,22 @@ public final class CalleeChainAnalyzer {
             if (!index.invokesOf(relatedKey).isEmpty()) return true;
         }
         return false;
+    }
+
+    /**
+     * Attaches the MyBatis mapper statement(s) that implement {@code f.key}'s
+     * XML as SQL leaf nodes. Extracted so the depth-cap boundary path and the
+     * normal path share one implementation.
+     */
+    private static void attachMapperStatements(ProjectIndex index, PathFrame f, int[] sqlLeaves) {
+        for (ProjectIndex.MapperStatement st
+                : index.mapperStatementsFor(f.key.declaringClass, f.key.methodName)) {
+            CallNode sqlNode = new CallNode(
+                    st.namespace(), st.id(), 0, st.file(), st.line());
+            sqlNode.markSql(st.type(), st.sql());
+            f.node.addChild(sqlNode);
+            sqlLeaves[0]++;
+        }
     }
 
     private record PathFrame(MethodKey key, CallNode node, Set<MethodKey> ancestors,
