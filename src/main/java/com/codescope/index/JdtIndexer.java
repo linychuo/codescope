@@ -86,10 +86,21 @@ public final class JdtIndexer {
         // so this is a scalability guard rather than a tuned optimum.
         int parseConcurrency = Math.max(4, Runtime.getRuntime().availableProcessors() * 2);
         java.util.concurrent.Semaphore parsePermits = new java.util.concurrent.Semaphore(parseConcurrency);
+        // Cancellation: MCP's notifications/cancelled interrupts the worker
+        // thread, but the parse runs on pool threads, so the caller's
+        // interrupt is observed through this flag + a direct check.
+        java.util.concurrent.atomic.AtomicBoolean cancelFlag =
+                new java.util.concurrent.atomic.AtomicBoolean(false);
+        Thread caller = Thread.currentThread();
+        java.util.function.BooleanSupplier cancelled =
+                () -> cancelFlag.get() || caller.isInterrupted();
         try (ExecutorService pool = Executors.newVirtualThreadPerTaskExecutor()) {
             List<Future<?>> futures = new ArrayList<>(sources.size());
             for (Path src : sources) {
                 futures.add(pool.submit(() -> {
+                    if (cancelled.getAsBoolean()) {
+                        throw new BuildCancelledException("index build interrupted");
+                    }
                     try {
                         parsePermits.acquire();
                     } catch (InterruptedException e) {
@@ -97,7 +108,7 @@ public final class JdtIndexer {
                         return;
                     }
                     try {
-                        parseFile(src, cp, sp, encodingNames, projectRoot, index);
+                        parseFile(src, cp, sp, encodingNames, projectRoot, index, cancelled);
                     } finally {
                         parsePermits.release();
                     }
@@ -108,17 +119,27 @@ public final class JdtIndexer {
                     f.get();
                 } catch (InterruptedException e) {
                     Thread.currentThread().interrupt();
-                    break;
+                    cancelFlag.set(true);
+                    for (Future<?> g : futures) g.cancel(true);
+                    throw new BuildCancelledException("index build interrupted", e);
                 } catch (ExecutionException e) {
                     Throwable cause = e.getCause();
                     // parseFile catches its own RuntimeExceptions and records
                     // them via recordSkippedFile. If a real Error (OOM, etc.)
                     // escapes, let it propagate — silently swallowing it would
                     // mask a memory issue as a missing-file problem.
+                    if (cause instanceof BuildCancelledException) {
+                        cancelFlag.set(true);
+                        for (Future<?> g : futures) g.cancel(true);
+                        throw (BuildCancelledException) cause;
+                    }
                     if (cause instanceof Error err) throw err;
                     // Otherwise assume the parseFile path already recorded it.
                 }
             }
+        }
+        if (cancelFlag.get() || Thread.currentThread().isInterrupted()) {
+            throw new BuildCancelledException("index build interrupted");
         }
         // Reverse-type-hierarchy pass: every virtual-dispatch method
         // declared on a type T is also method-hierarchy-related to
@@ -142,7 +163,11 @@ public final class JdtIndexer {
     }
 
     private void parseFile(Path src, String[] cp, String[] sp, String[] encodingNames,
-                           Path projectRoot, ProjectIndex index) {
+                           Path projectRoot, ProjectIndex index,
+                           java.util.function.BooleanSupplier cancelled) {
+        if (cancelled.getAsBoolean()) {
+            throw new BuildCancelledException("index build interrupted");
+        }
         char[] content;
         try {
             content = Files.readString(src, StandardCharsets.UTF_8).toCharArray();
@@ -203,7 +228,9 @@ public final class JdtIndexer {
         }
         try {
             MethodHierarchyExtractor hierarchy = new MethodHierarchyExtractor(index);
-            cu.accept(new CallSiteVisitor(index, hierarchy, relPath));
+            cu.accept(new CallSiteVisitor(index, hierarchy, relPath, cancelled));
+        } catch (BuildCancelledException e) {
+            throw e;
         } catch (RuntimeException e) {
             // The visitor itself doesn't throw, but JDT's binding recovery
             // can throw a RuntimeException deep in a BindingResolver

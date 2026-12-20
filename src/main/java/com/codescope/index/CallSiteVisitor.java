@@ -59,6 +59,12 @@ final class CallSiteVisitor extends ASTVisitor {
     private final Deque<Set<String>> callbackInterfaces = new ArrayDeque<>();
     private String packageName = "";
     /**
+     * Set when the build runs on a cancellable worker (MCP tools/call); the
+     * AST walk checks it per node so an interrupted build aborts promptly
+     * instead of finishing the whole parse. Null for a non-cancellable build.
+     */
+    private final java.util.function.BooleanSupplier cancelled;
+    /**
      * Library types whose supertype chain has already been written to
      * {@code typeParents}. Dedupes the per-call-site receiver walk so a hot
      * receiver (e.g. {@code java.util.List}) is only walked once per file.
@@ -66,9 +72,28 @@ final class CallSiteVisitor extends ASTVisitor {
     private final Set<String> recordedLibraryHierarchies = new java.util.HashSet<>();
 
     CallSiteVisitor(ProjectIndex index, MethodHierarchyExtractor hierarchy, String file) {
+        this(index, hierarchy, file, null);
+    }
+
+    CallSiteVisitor(ProjectIndex index, MethodHierarchyExtractor hierarchy, String file,
+                    java.util.function.BooleanSupplier cancelled) {
         this.index = index;
         this.hierarchy = hierarchy;
         this.file = file;
+        this.cancelled = cancelled;
+    }
+
+    /**
+     * Aborts the AST walk as soon as the build is cancelled. Called for every
+     * node, so a cancelled {@code trace_callers} stops mid-file rather than
+     * running the remaining JDT parse to completion.
+     */
+    @Override
+    public boolean preVisit2(ASTNode node) {
+        if (cancelled != null && cancelled.getAsBoolean()) {
+            throw new BuildCancelledException("index build interrupted");
+        }
+        return true;
     }
 
     @Override

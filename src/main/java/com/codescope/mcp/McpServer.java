@@ -432,7 +432,11 @@ public final class McpServer {
 
         if (id == null) {
             if ("notifications/cancelled".equals(method)) {
-                Object cancelledIdObj = params == null ? null : params.get("id");
+                // MCP 2024-11-05 names the parameter "requestId". Accept the
+                // legacy "id" too so older/non-conforming hosts still work.
+                Object cancelledIdObj = params == null ? null
+                        : params.get("requestId") != null
+                                ? params.get("requestId") : params.get("id");
                 // Server→client requests are correlated by numeric id.
                 Long cancelledId = coerceId(cancelledIdObj);
                 if (cancelledId != null) {
@@ -486,10 +490,18 @@ public final class McpServer {
                 }
                 case "ping"       -> respond(id, Map.of());
                 case "tools/list" -> respond(id, Map.of("tools", tools.list()));
-                case "tools/call" -> respond(id, invokeTool(params));
+                case "tools/call" -> {
+                    Map<String, Object> result = invokeTool(params);
+                    // A cancelled request's client is gone; a late response is
+                    // noise (and can interleave with the host's next request).
+                    if (Thread.currentThread().isInterrupted()) return;
+                    respond(id, result);
+                }
                 default           -> sendError(id, -32601, "Method not found: " + method);
             }
         } catch (Exception e) {
+            // Cancelled mid-flight: nothing to report to a client that left.
+            if (Thread.currentThread().isInterrupted()) return;
             sendError(id, -32603, "Internal error: " + e.getMessage());
         }
     }

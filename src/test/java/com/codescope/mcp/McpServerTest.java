@@ -519,7 +519,7 @@ class McpServerTest {
                 Map<String, Object> cancel = new LinkedHashMap<>();
                 cancel.put("jsonrpc", "2.0");
                 cancel.put("method", "notifications/cancelled");
-                cancel.put("params", Map.of("id", reqId));
+                cancel.put("params", Map.of("requestId", reqId));
                 s.handle(cancel);
                 // The future is removed and cancelled.
                 assertNull(s.pending.get(reqId), "cancelled future should be removed from pending");
@@ -616,7 +616,7 @@ class McpServerTest {
         Map<String, Object> cancel = new LinkedHashMap<>();
         cancel.put("jsonrpc", "2.0");
         cancel.put("method", "notifications/cancelled");
-        cancel.put("params", Map.of("id", 999_999L));
+        cancel.put("params", Map.of("requestId", 999_999L));
         s.handle(cancel);
         assertEquals(0, outBuf.size());
     }
@@ -863,7 +863,7 @@ class McpServerTest {
         assertTrue(started.await(5, TimeUnit.SECONDS), "tool did not start");
 
         s.handle(Map.of("jsonrpc", "2.0", "method", "notifications/cancelled",
-                "params", Map.of("id", 1)));
+                "params", Map.of("requestId", 1)));
 
         List<JsonNode> lines = awaitLines(outBuf, 1);
         assertEquals(1, lines.get(0).path("id").asInt());
@@ -896,7 +896,7 @@ class McpServerTest {
         assertTrue(started.await(5, TimeUnit.SECONDS), "tool did not start");
 
         s.handle(Map.of("jsonrpc", "2.0", "method", "notifications/cancelled",
-                "params", Map.of("id", "abc")));
+                "params", Map.of("requestId", "abc")));
 
         List<JsonNode> lines = awaitLines(outBuf, 1);
         assertEquals("abc", lines.get(0).path("id").asText(),
@@ -904,6 +904,39 @@ class McpServerTest {
         String text = lines.get(0).path("result").path("content").get(0).path("text").asText();
         assertTrue(text.contains("interrupted"),
                 "cancellation should interrupt the string-id tool thread, got: " + text);
+    }
+
+    @Test
+    void cancellationAcceptsLegacyIdParam() throws Exception {
+        // Compatibility: hosts that still send "id" (the name this server used
+        // before the MCP spec's "requestId") must keep working.
+        CountDownLatch started = new CountDownLatch(1);
+        McpServer s = new McpServer().register(new StubTool("slow", Map.of(), args -> {
+            started.countDown();
+            try {
+                Thread.sleep(30_000);
+                return Tool.ToolResult.text("completed");
+            } catch (InterruptedException e) {
+                return Tool.ToolResult.text("interrupted");
+            }
+        }));
+
+        ByteArrayOutputStream buf = new ByteArrayOutputStream();
+        buf.write(("{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"tools/call\","
+                + "\"params\":{\"name\":\"slow\",\"arguments\":{}}}")
+                .getBytes(StandardCharsets.UTF_8));
+        assertTrue(s.tryParseAndDispatch(buf, true));
+        assertTrue(started.await(5, TimeUnit.SECONDS), "tool did not start");
+
+        s.handle(Map.of("jsonrpc", "2.0", "method", "notifications/cancelled",
+                "params", Map.of("id", 7)));
+
+        List<JsonNode> lines = awaitLines(outBuf, 1);
+        assertEquals(7, lines.get(0).path("id").asInt(),
+                "response must echo the id, got: " + lines.get(0));
+        assertTrue(lines.get(0).path("result").path("content").get(0).path("text").asText()
+                        .contains("interrupted"),
+                "legacy 'id' cancellation should interrupt the worker, got: " + lines.get(0));
     }
 
     @Test
@@ -934,7 +967,7 @@ class McpServerTest {
 
         // Cancel the string "1" — only that worker is interrupted.
         s.handle(Map.of("jsonrpc", "2.0", "method", "notifications/cancelled",
-                "params", Map.of("id", "1")));
+                "params", Map.of("requestId", "1")));
         List<JsonNode> lines = awaitLines(outBuf, 1);
         assertEquals("1", lines.get(0).path("id").asText(),
                 "expected the string-id worker's response, got: " + lines.get(0));
@@ -944,7 +977,7 @@ class McpServerTest {
 
         // The numeric 1 worker is still running; cancelling it must work too.
         s.handle(Map.of("jsonrpc", "2.0", "method", "notifications/cancelled",
-                "params", Map.of("id", 1)));
+                "params", Map.of("requestId", 1)));
         lines = awaitLines(outBuf, 2);
         assertEquals(1, lines.get(1).path("id").asInt(),
                 "expected the numeric-id worker's response, got: " + lines.get(1));
