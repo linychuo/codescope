@@ -361,4 +361,17 @@ class ProjectLoaderTest {
                 "<relativePath/> must disable the local parent lookup rather than fall back to "
                         + "../pom.xml");
     }
+
+    @Test
+    void classpathOnlyMatchesTheBuildClasspath(@TempDir Path root) throws IOException {
+        // The index fingerprint uses classpathOnly; if it ever diverged from
+        // the classpath the build actually uses, a replaced jar could keep the
+        // cache key and serve a stale index (issue #13).
+        writePom(root);
+        writeJava(root.resolve("src/main/java/com/x/A.java"), "com.x", "A");
+        List<String> viaLoad = new ProjectLoader().load(root, false).classpath();
+        List<String> viaOnly = ProjectLoader.classpathOnly(root);
+        assertEquals(viaLoad, viaOnly,
+                "classpathOnly must equal the classpath the build resolves");
+    }
 }

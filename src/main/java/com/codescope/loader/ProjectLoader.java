@@ -63,11 +63,29 @@ public final class ProjectLoader {
         // See discoverEffectiveRoot.
         Path effective = discoverEffectiveRoot(projectRoot);
         List<Path> sources = collectSources(effective, includeTests);
-        List<String> classpath = new ArrayList<>(DependencyResolverFactory.create(effective).resolve(effective));
-        classpath.addAll(jreClasspath());
-        classpath.addAll(wellKnownApiJars(classpath));
+        List<String> classpath = classpath(effective);
         List<String> sourcepath = collectSourceRoots(effective, includeTests);
         return new LoadResult(sources, usableClasspath(classpath), sourcepath, effective);
+    }
+
+    /**
+     * Resolves the analysis classpath (Maven dependencies + JRE + bundled
+     * fallback jars) without collecting sources. {@link
+     * com.codescope.index.ProjectIndexCache} uses this to build its
+     * fingerprint on a cache hit: the classpath must feed the key (so a
+     * replaced jar invalidates it), but the sources are only needed to
+     * build, so the source walk is skipped until a miss.
+     */
+    public static List<String> classpathOnly(Path projectRoot) throws IOException {
+        return usableClasspath(classpath(discoverEffectiveRoot(projectRoot)));
+    }
+
+    private static List<String> classpath(Path effective) throws IOException {
+        List<String> classpath = new ArrayList<>(
+                DependencyResolverFactory.create(effective).resolve(effective));
+        classpath.addAll(jreClasspath());
+        classpath.addAll(wellKnownApiJars(classpath));
+        return classpath;
     }
 
     /**

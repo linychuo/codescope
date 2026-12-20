@@ -43,7 +43,14 @@ import javax.xml.stream.XMLStreamReader;
  */
 public final class MapperXmlIndexer {
 
-    /** Same directory-depth bound as {@code ProjectLoader}'s source walk. */
+    /**
+     * Depth bound for the mapper-XML walk. Mapper files live under {@code
+     * src/<...>/resources}, far shallower than this; the bound is a guard
+     * against pathological trees (and keeps the walk out of a huge {@code
+     * target/} tree). Note the index fingerprint walks deeper, so a deeper
+     * mapper file invalidates the cache without being indexed — over-
+     * inclusive, never stale.
+     */
     private static final int MAX_DIRECTORY_DEPTH = 12;
 
     /** Element types that implement a mapper interface method. */

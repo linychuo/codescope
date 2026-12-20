@@ -68,11 +68,33 @@ class ProjectIndexTypeHierarchyDirectionTest {
     @Test
     void findInvokedKeysDoesNotResolveToSubclassCallEdges() {
         ProjectIndex idx = new ProjectIndex();
+        // A is a project-declared type (though it does not declare m); the
+        // downward walk must not leak B#m into a query for A#m.
+        idx.recordSymbol(new ProjectIndex.Symbol(
+                "A", "class", "com.example.A", "com.example", "A.java", 1, null));
         MethodKey bM = k("com.example.B", "m", 0);
         idx.putDeclaration(bM, new ProjectIndex.SourceLoc("B.java", 1));
         idx.recordInvocation(k("com.example.Caller", "go", 0), bM);
         idx.recordTypeHierarchy("com.example.B", "com.example.A");
         assertTrue(idx.findInvokedKeys("com.example.A", "m", null, null).isEmpty(),
                 "A has no call edges under it; B's edges must not leak upward");
+    }
+
+    @Test
+    void librarySupertypeOfAProjectClassStillWalksDown() {
+        // A project subclass of a JDK type: querying the JDK supertype must
+        // still include the project subclass's override edges — the downward
+        // walk is skipped only for project-declared query classes.
+        ProjectIndex idx = new ProjectIndex();
+        idx.recordSymbol(new ProjectIndex.Symbol(
+                "MyList", "class", "com.example.MyList", "com.example", "MyList.java", 1, null));
+        MethodKey myToString = k("com.example.MyList", "toString", 0);
+        idx.putDeclaration(myToString, new ProjectIndex.SourceLoc("MyList.java", 2));
+        idx.recordInvocation(k("com.example.Caller", "go", 0), myToString);
+        idx.recordTypeHierarchy("com.example.MyList", "java.util.ArrayList");
+
+        List<MethodKey> out = idx.findInvokedKeys("java.util.ArrayList", "toString", 0, null);
+        assertTrue(out.contains(myToString),
+                "a library supertype must walk down into a project subclass override, got: " + out);
     }
 }

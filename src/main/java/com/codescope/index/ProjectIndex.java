@@ -531,32 +531,34 @@ public final class ProjectIndex implements Serializable {
     }
 
     /**
-     * True if {@code type} belongs to the project's own type hierarchy: a
-     * declared type, or a transitive supertype of one. Library supertypes
-     * such as {@code java.util.Collection} are not, unless the project
-     * declares a subtype of them. Used to scope the downward walk in {@link
-     * #findInvokedKeys} to library queries.
+     * True if the project's own sources declare a type named {@code type}
+     * (class / interface / enum / record / annotation). Used to scope the
+     * downward walk in {@link #findInvokedKeys} to library queries: a
+     * project-declared supertype's own override hierarchy is handled by the
+     * declaration walk, while a library supertype must be expanded downward.
      */
-    private transient java.util.Set<String> projectHierarchyTypes;
+    private transient java.util.Set<String> projectTypes;
 
-    public boolean isProjectHierarchyType(String type) {
+    public boolean isProjectType(String type) {
         if (type == null || type.isEmpty()) return false;
-        java.util.Set<String> s = projectHierarchyTypes;
+        java.util.Set<String> s = projectTypes;
         if (s == null) {
             s = new java.util.HashSet<>();
-            java.util.Deque<String> queue = new java.util.ArrayDeque<>();
-            for (MethodKey m : declarations.keySet()) {
-                if (s.add(m.declaringClass)) queue.addLast(m.declaringClass);
-            }
-            while (!queue.isEmpty()) {
-                String c = queue.removeFirst();
-                for (String p : supertypesOf(c)) {
-                    if (p != null && s.add(p)) queue.addLast(p);
+            for (List<Symbol> bucket : symbols.values()) {
+                synchronized (bucket) {
+                    for (Symbol sym : bucket) {
+                        if (isTypeKind(sym.kind)) s.add(sym.fqn);
+                    }
                 }
             }
-            projectHierarchyTypes = s;
+            projectTypes = s;
         }
         return s.contains(type);
+    }
+
+    private static boolean isTypeKind(String kind) {
+        return "class".equals(kind) || "interface".equals(kind) || "enum".equals(kind)
+                || "record".equals(kind) || "annotation".equals(kind);
     }
 
     private static String simpleName(String fqn) {
@@ -1597,11 +1599,12 @@ public final class ProjectIndex implements Serializable {
         // include them — otherwise "who calls Collection#size" silently
         // misses every caller JDT bound to List#size (issue #16 residual 1).
         //
-        // Scoped to library queries: for a project type the upward
-        // declaration walk is authoritative, and a subclass's unrelated
-        // method must not leak into a query for a class that does not
-        // declare it (see ProjectIndexTypeHierarchyDirectionTest).
-        if (!isProjectHierarchyType(className)) {
+        // Scoped to library queries: when the query class is a type the
+        // project declares, the upward declaration walk is authoritative and
+        // a subclass's unrelated method must not leak in (see
+        // ProjectIndexTypeHierarchyDirectionTest). A library supertype is
+        // walked down so its overrides' callers are included.
+        if (!isProjectType(className)) {
             java.util.Deque<String> subQueue = new java.util.ArrayDeque<>();
             java.util.Set<String> subVisited = new java.util.HashSet<>();
             subVisited.add(className);

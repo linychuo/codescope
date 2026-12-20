@@ -147,16 +147,22 @@ public final class ProjectIndexCache {
         // index covers sibling modules; keying on the raw root would let a
         // sibling-module edit go unnoticed and serve a stale index.
         Path effectiveRoot = ProjectLoader.discoverEffectiveRoot(key.projectRoot());
-        // Resolve sources + classpath before the cache lookup so the
-        // dependency jars can feed the fingerprint: a jar replaced in the
+        // Resolve the classpath (not the sources) before the cache lookup so
+        // the dependency jars can feed the fingerprint: a jar replaced in the
         // local repository (SNAPSHOT update, same-version `mvn install`)
         // leaves pom.xml unchanged, and without the jar stats the old index
-        // would be served (issue #13). The classpath resolution itself goes
-        // through ClasspathCache, so on a pom/settings-unchanged hit it is a
-        // file read rather than another Maven run.
-        ProjectLoader.LoadResult load = loadProject(key);
+        // would be served (issue #13). classpathOnly skips the source walk —
+        // a cache hit only needs the key, not the sources — and the classpath
+        // resolution itself goes through ClasspathCache, so on a
+        // pom/settings-unchanged hit it is a file read, not another Maven run.
+        List<String> classpath;
+        try {
+            classpath = ProjectLoader.classpathOnly(key.projectRoot());
+        } catch (IOException e) {
+            throw new UncheckedIOException("Failed to load project at " + key.projectRoot(), e);
+        }
         String fingerprint =
-                IndexFingerprint.compute(effectiveRoot, key.includeTests(), load.classpath());
+                IndexFingerprint.compute(effectiveRoot, key.includeTests(), classpath);
         Path cacheFile = fingerprint == null
                 ? null
                 : IndexFingerprint.cacheDir().resolve("index-" + fingerprint + ".ser");
@@ -181,6 +187,7 @@ public final class ProjectIndexCache {
                 return cached;
             }
         }
+        ProjectLoader.LoadResult load = loadProject(key);
         ProjectIndex built = indexer.build(load.sources(), load.classpath(), load.sourcepath(),
                 load.root(), key.includeTests());
         built.setFingerprint(fingerprint);
