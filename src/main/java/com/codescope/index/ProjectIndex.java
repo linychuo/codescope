@@ -365,7 +365,7 @@ public final class ProjectIndex implements Serializable {
      */
     public MethodKey delegationOf(MethodKey from, String receiverType) {
         Map<String, MethodKey> byReceiver = delegations.get(from);
-        if (byReceiver == null) return null;
+        if (byReceiver == null || receiverType == null) return null;
         MethodKey exact = byReceiver.get(receiverType);
         if (exact != null) return exact;
         // The call site's receiver may be the implementation class rather
@@ -415,6 +415,10 @@ public final class ProjectIndex implements Serializable {
      */
     public void recordCallSite(MethodKey caller, MethodKey callee, SourceLoc loc,
                                String receiverType) {
+        // Public-API robustness: a null location cannot be represented as a
+        // CallSite (it would NPE on loc.file()). The call edge is recorded
+        // separately by recordInvocation, so dropping just the site is safe.
+        if (loc == null) return;
         Map<MethodKey, List<CallSite>> byCaller =
                 callSites.computeIfAbsent(callee, k -> new ConcurrentHashMap<>());
         List<CallSite> sites = byCaller.computeIfAbsent(caller, k ->
@@ -476,12 +480,53 @@ public final class ProjectIndex implements Serializable {
             for (UnresolvedCall u : unresolvedCalls) {
                 if (!u.methodName().equals(target.methodName)) continue;
                 if (u.arity() != target.arity) continue;
-                if (isComparable(context, u.receiverType())) {
+                if (isComparable(context, u.receiverType())
+                        || recoveredNameMatch(context, u.receiverType())) {
                     out.add(u);
                 }
             }
         }
         return out;
+    }
+
+    /**
+     * Fallback for a receiver whose type JDT could not resolve from the
+     * classpath. JDT synthesizes a missing type into the compilation unit's
+     * package (a source {@code com.missing.Foo} is recovered as
+     * {@code com.demo.Foo}), so the recorded receiver name no longer equals
+     * the name the user wrote and {@link #isComparable} rejects it. When the
+     * receiver is not a project-declared type, accept a simple-name match so
+     * querying the source FQN still finds the caller (issue #15 N9). The
+     * {@link #isKnownProjectType} guard keeps a real project type with the
+     * same simple name in another package from being mis-attributed.
+     */
+    private boolean recoveredNameMatch(String context, String receiverType) {
+        if (context == null || receiverType == null) return false;
+        if (isKnownProjectType(receiverType)) return false;
+        return simpleName(context).equals(simpleName(receiverType));
+    }
+
+    /**
+     * True if the project's own sources declare a method on {@code type}.
+     * Lazily cached; only consulted at query time (after the index is fully
+     * built), so the cache cannot go stale mid-build.
+     */
+    private transient java.util.Set<String> knownTypes;
+
+    public boolean isKnownProjectType(String type) {
+        if (type == null || type.isEmpty()) return false;
+        java.util.Set<String> kt = knownTypes;
+        if (kt == null) {
+            kt = new java.util.HashSet<>();
+            for (MethodKey m : declarations.keySet()) kt.add(m.declaringClass);
+            knownTypes = kt;
+        }
+        return kt.contains(type);
+    }
+
+    private static String simpleName(String fqn) {
+        int dot = fqn.lastIndexOf('.');
+        return dot < 0 ? fqn : fqn.substring(dot + 1);
     }
 
     /**

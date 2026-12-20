@@ -455,4 +455,27 @@ class ReceiverTypeFilterTest {
                 "the anonymous class is a Greeter, so its hello() call must be a caller: "
                         + r.root().toJson());
     }
+
+    @Test
+    void unresolvedCallMatchesTheSourceFqnDespiteJdtRecovery(@TempDir Path tmp) throws Exception {
+        // Issue #15 N9: a type missing from the classpath is recovered by JDT
+        // into the compilation unit's package (source com.missing.Foo is
+        // recorded as com.demo.Foo), so the unresolved call's receiver name
+        // differs from the FQN the user wrote. Querying the source FQN must
+        // still find the caller rather than silently reporting "no callers".
+        Path srcDir = Files.createDirectories(tmp.resolve("src/main/java/com/demo"));
+        Files.writeString(srcDir.resolve("Miss.java"), """
+                package com.demo;
+                import com.missing.Foo;
+                public class Miss { public void run(Foo f) { f.bar(); } }
+                """);
+        ProjectIndex index = new JdtIndexer().build(
+                List.of(srcDir.resolve("Miss.java")), List.of(), List.of(), tmp);
+
+        CallChainAnalyzer.Result r = traceWithQuery(index, "com.missing.Foo",
+                "com.missing.Foo", "bar");
+        assertTrue(r.found());
+        assertTrue(callerClasses(r.root()).contains("com.demo.Miss"),
+                "the caller must be attributed to the source FQN, got: " + r.root().toJson());
+    }
 }

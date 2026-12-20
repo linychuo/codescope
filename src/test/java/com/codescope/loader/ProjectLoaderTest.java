@@ -307,6 +307,36 @@ class ProjectLoaderTest {
     }
 
     @Test
+    void multiLineParentTagIsDetected(@TempDir Path root) throws IOException {
+        // Issue #15 N6: a `<parent` tag split across lines used to be missed
+        // by the line-based check, so the aggregator walk stopped at the
+        // child and sibling modules' sources were silently excluded.
+        Path child = Files.createDirectories(root.resolve("child"));
+        writePom(root);
+        Files.writeString(root.resolve("pom.xml"),
+                "<?xml version=\"1.0\"?><project xmlns=\"http://maven.apache.org/POM/4.0.0\">"
+                        + "<modelVersion>4.0.0</modelVersion>"
+                        + "<groupId>x</groupId><artifactId>parent</artifactId><version>1</version>"
+                        + "<packaging>pom</packaging><modules><module>child</module></modules>"
+                        + "</project>");
+        Files.writeString(child.resolve("pom.xml"),
+                "<?xml version=\"1.0\"?>\n"
+                        + "<project xmlns=\"http://maven.apache.org/POM/4.0.0\">\n"
+                        + "  <modelVersion>4.0.0</modelVersion>\n"
+                        + "  <groupId>x</groupId><artifactId>child</artifactId><version>1</version>\n"
+                        + "  <parent\n"
+                        + "    <groupId>x</groupId>\n"
+                        + "    <artifactId>parent</artifactId>\n"
+                        + "    <version>1</version>\n"
+                        + "  </parent>\n"
+                        + "</project>\n");
+
+        assertEquals(root.toAbsolutePath().normalize(),
+                ProjectLoader.discoverEffectiveRoot(child).toAbsolutePath().normalize(),
+                "a <parent> tag split across lines must still walk up to the aggregator");
+    }
+
+    @Test
     void emptyRelativePathDisablesLocalLookup(@TempDir Path root) throws IOException {
         // <relativePath/> is Maven's "do not look for the parent locally".
         // It must be distinguished from an absent <relativePath>, which uses
