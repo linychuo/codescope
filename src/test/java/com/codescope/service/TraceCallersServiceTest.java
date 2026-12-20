@@ -33,10 +33,56 @@ class TraceCallersServiceTest {
         assertEquals(first, second);
 
         // refresh=true should still return a valid result (the file is the same,
-        // so the tree is identical, but the rebuild path was taken).
+        // so the tree is identical, but the rebuild path was taken and the
+        // index block's build time advances).
         String refreshed = svc.traceCallersJson("com.example.Target", "leaf",
                 null, null, FIXTURE, true, false);
-        assertEquals(first, refreshed);
+        JsonNode firstTree = new ObjectMapper().readTree(first);
+        JsonNode refreshedTree = new ObjectMapper().readTree(refreshed);
+        assertEquals(firstTree.path("target"), refreshedTree.path("target"),
+                "refresh with unchanged sources should produce the same tree");
+        assertEquals(firstTree.path("index").path("fingerprint"),
+                refreshedTree.path("index").path("fingerprint"),
+                "fingerprint is a function of the sources, so it must be stable across a rebuild");
+        assertFalse(refreshedTree.path("index").path("builtAt").asText().isEmpty(),
+                "index block should carry a build time, got: " + refreshedTree.path("index"));
+    }
+
+    @Test
+    void resultExposesIndexFreshnessAndFlagsStalenessAfterEdit() throws Exception {
+        // P0-1: the process-lifetime cache does not detect source edits. The
+        // result must carry the fingerprint/build time so a caller can see
+        // that the answer may be stale, and the fingerprint must change once
+        // refresh=true rebuilds after an edit.
+        Path tmp = Files.createTempDirectory("codescope-freshness-");
+        try {
+            copyDir(FIXTURE, tmp);
+            TraceCallersService svc = new TraceCallersService();
+
+            JsonNode before = new ObjectMapper().readTree(svc.traceCallersJson(
+                    "com.example.Target", "leaf", null, null, tmp, false, false));
+            String fp1 = before.path("index").path("fingerprint").asText();
+            assertFalse(fp1.isEmpty(), "expected a fingerprint, got: " + before.path("index"));
+            assertTrue(before.path("message").asText().contains("index " + fp1.substring(0, 12)),
+                    "message should carry a short fingerprint, got: " + before.path("message"));
+
+            // Edit a source file. Without refresh the cached index (and its
+            // fingerprint) is unchanged — that is the documented behavior.
+            Files.writeString(tmp.resolve("src/main/java/com/example/Extra.java"),
+                    "package com.example; public class Extra { public void x() { new Target().leaf(); } }");
+
+            JsonNode stale = new ObjectMapper().readTree(svc.traceCallersJson(
+                    "com.example.Target", "leaf", null, null, tmp, false, false));
+            assertEquals(fp1, stale.path("index").path("fingerprint").asText(),
+                    "cached index must keep its original fingerprint (stale by contract)");
+
+            JsonNode after = new ObjectMapper().readTree(svc.traceCallersJson(
+                    "com.example.Target", "leaf", null, null, tmp, true, false));
+            assertNotEquals(fp1, after.path("index").path("fingerprint").asText(),
+                    "refresh must rebuild and produce a new fingerprint after an edit");
+        } finally {
+            deleteRecursively(tmp);
+        }
     }
 
     @Test

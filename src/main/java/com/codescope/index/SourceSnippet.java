@@ -95,7 +95,15 @@ public final class SourceSnippet {
         try {
             if (!Files.isRegularFile(path)) return MISSING;
             return Files.readAllLines(path, StandardCharsets.UTF_8);
-        } catch (IOException | RuntimeException e) {
+        } catch (IOException e) {
+            // Expected: missing/unreadable file, non-UTF-8 content. The
+            // snippet is best-effort, so just report its absence.
+            return MISSING;
+        } catch (RuntimeException e) {
+            // Not expected: a programming error (e.g. an unexpected runtime
+            // failure from the filesystem). Surface it instead of silently
+            // degrading the result, but still do not fail the whole response.
+            System.err.println("[codescope] snippet read failed for " + path + ": " + e);
             return MISSING;
         }
     }

@@ -137,9 +137,11 @@ public final class FindSymbolsService {
         out.put("query", query);
         out.put("kind", kind);
         out.put("status", "ok");
-        out.put("message", buildMessage(query, kind, matches, truncated, effectiveLimit, offset,
-                total));
+        String message = ProjectIndexCache.withIndexSuffix(buildMessage(query, kind, matches,
+                truncated, effectiveLimit, offset, total), index);
+        out.put("message", message);
         out.put("total", total);
+        out.put("index", ProjectIndexCache.indexFreshness(index));
         out.put("symbols", buildSymbolsArray(query, matches,
                 SourceSnippet.against(index, projectRoot)));
         try {

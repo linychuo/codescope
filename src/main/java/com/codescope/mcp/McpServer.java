@@ -1,9 +1,5 @@
 package com.codescope.mcp;
 
-import com.fasterxml.jackson.core.JsonParseException;
-import com.fasterxml.jackson.core.JsonParser;
-import com.fasterxml.jackson.core.JsonToken;
-import com.fasterxml.jackson.core.io.JsonEOFException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.io.ByteArrayOutputStream;
@@ -70,15 +66,25 @@ public final class McpServer {
     // raw JSON form (numeric or string), so a `notifications/cancelled` can
     // interrupt the worker and EOF can wait for it. Only tools/call is
     // dispatched asynchronously (see dispatchAsync).
-    private final Map<String, Thread> inFlightToolCalls = new ConcurrentHashMap<>();
+    private final Map<String, ToolWorker> inFlightToolCalls = new ConcurrentHashMap<>();
     /**
-     * Maps a request's raw id string to its unique in-flight key, so a
-     * {@code notifications/cancelled} can find the worker. The key is
-     * unique per request: keying {@link #inFlightToolCalls} on the raw id
-     * would collide for a numeric {@code 1} and a string {@code "1"}.
+     * Maps a request's canonical id key (see {@link #idKey(Object)}) to its
+     * unique in-flight key, so a {@code notifications/cancelled} can find the
+     * worker. The canonical key keeps a numeric {@code 1}, a string
+     * {@code "1"}, and a non-numeric string such as {@code "abc"} distinct;
+     * a bare {@code String.valueOf} would collide the first two and make the
+     * third un-cancellable.
      */
     private final Map<String, String> toolKeyById = new ConcurrentHashMap<>();
     private final java.util.concurrent.atomic.AtomicLong toolCallSeq = new java.util.concurrent.atomic.AtomicLong();
+
+    /**
+     * An in-flight tools/call worker. {@code cancelled} makes a cancellation
+     * that lands between the worker being registered and {@code start()}
+     * effective even though interrupting an unstarted thread is not reliable;
+     * {@code thread} is the handle used for joining and interrupting.
+     */
+    private record ToolWorker(Thread thread, AtomicBoolean cancelled) {}
 
     /** Notified (off the I/O thread) with the first workspace root the host advertises. */
     private volatile Consumer<String> defaultProjectRootSink;
@@ -108,12 +114,13 @@ public final class McpServer {
 
     public void run() throws IOException {
         InputStream in = stdin;
-        // Drain per chunk, not per byte: tryParseAndDispatch copies
-        // buf.toByteArray() on every call, so a 4KB chunk with N
-        // non-whitespace bytes would otherwise pay N arraycopies + a
-        // Jackson state-machine walk apiece to discover the buffer
-        // is still incomplete. One drain per chunk keeps that O(1).
-        ByteArrayOutputStream buf = new ByteArrayOutputStream();
+        // ExposedBuffer hands FrameScanner its backing array without an
+        // O(n) copy, and FrameScanner resumes from the last scanned byte
+        // instead of re-walking the buffer. Together they keep a large
+        // frame split across many chunks O(n) overall rather than O(n²):
+        // each byte is copied zero times and examined exactly once.
+        ExposedBuffer buf = new ExposedBuffer();
+        FrameScanner scanner = new FrameScanner();
         byte[] chunk = new byte[STDIN_CHUNK_SIZE];
         int n;
         while (running.get() && (n = in.read(chunk)) != -1) {
@@ -130,9 +137,9 @@ public final class McpServer {
             // Drain every complete object the chunk contributed. The
             // loop handles a chunk that contains more than one. On
             // success tryParseAndDispatch removes the consumed bytes
-            // (preserving any trailing data); on parse error it resets
-            // the whole buffer.
-            while (tryParseAndDispatch(buf, true)) {
+            // (preserving any trailing data) and resets the scanner for
+            // the remaining tail; on parse error it resets the buffer.
+            while (tryParseAndDispatch(buf, true, scanner)) {
                 // keep going until the buffer holds no complete object
             }
         }
@@ -152,9 +159,9 @@ public final class McpServer {
      * per-thread cap is a belt-and-braces guard against a wedged worker.
      */
     private void awaitInFlightToolCalls() {
-        for (Thread t : List.copyOf(inFlightToolCalls.values())) {
+        for (ToolWorker w : List.copyOf(inFlightToolCalls.values())) {
             try {
-                t.join(TOOL_CALL_EOF_WAIT_MILLIS);
+                w.thread().join(TOOL_CALL_EOF_WAIT_MILLIS);
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
                 return;
@@ -189,20 +196,47 @@ public final class McpServer {
      *        historical behavior, kept for direct unit tests.
      */
     boolean tryParseAndDispatch(ByteArrayOutputStream buf, boolean asyncToolCalls) {
+        // No persistent scanner: a fresh one rescans this buffer from the
+        // start. Direct unit tests and one-shot callers use this form; the
+        // read loop uses the FrameScanner overload so a frame split across
+        // chunks is scanned once, not once per chunk.
+        return tryParseAndDispatch(buf, asyncToolCalls, new FrameScanner());
+    }
+
+    /**
+     * As {@link #tryParseAndDispatch(ByteArrayOutputStream, boolean)}, with
+     * the caller-owned {@link FrameScanner} that carries structural state
+     * across calls. The scanner is {@linkplain FrameScanner#reset() reset}
+     * whenever a frame is consumed or an error resets the buffer, so the
+     * next call rescans only the remaining tail.
+     */
+    boolean tryParseAndDispatch(ByteArrayOutputStream buf, boolean asyncToolCalls,
+                                FrameScanner scanner) {
         if (buf.size() == 0) return false;
-        byte[] bytes = buf.toByteArray();
-        int consumed = findObjectEnd(bytes);
-        if (consumed < 0) {
-            // Incomplete. Bound the buffer so a host that streams an
-            // unterminated object cannot grow it without limit.
-            if (bytes.length > MAX_FRAME_BYTES) {
+        // ExposedBuffer avoids the O(n) copy an ordinary ByteArrayOutputStream
+        // would force; the scanner reads the backing array in place.
+        byte[] bytes = buf instanceof ExposedBuffer eb ? eb.backing() : buf.toByteArray();
+        int length = buf.size();
+        FrameScanner.Result scanned = scanner.scan(bytes, length);
+        if (scanned.status() == FrameScanner.Status.INCOMPLETE) {
+            // Bound the buffer so a host that streams an unterminated object
+            // cannot grow it without limit.
+            if (length > MAX_FRAME_BYTES) {
                 sendError(null, -32700, "Parse error: frame exceeds "
                         + MAX_FRAME_BYTES + " bytes");
                 buf.reset();
+                scanner.reset();
                 return true;
             }
             return false;   // incomplete — keep reading
         }
+        if (scanned.status() == FrameScanner.Status.ERROR) {
+            sendError(null, -32700, "Parse error: " + scanned.error());
+            buf.reset();
+            scanner.reset();
+            return true;
+        }
+        int consumed = scanned.endOffset();
         try {
             byte[] frame = new byte[consumed];
             System.arraycopy(bytes, 0, frame, 0, consumed);
@@ -212,13 +246,14 @@ public final class McpServer {
             if (!json.readTree(frame).isObject()) {
                 sendError(null, -32600, "Invalid Request: expected a JSON object");
                 buf.reset();
+                scanner.reset();
                 return true;
             }
             @SuppressWarnings("unchecked")
             Map<String, Object> msg = json.readValue(frame, Map.class);
             // Drop the consumed bytes; keep any trailing data for the next
             // round by copying it back to the start of the buffer.
-            int tailLen = bytes.length - consumed;
+            int tailLen = length - consumed;
             if (tailLen == 0) {
                 buf.reset();
             } else {
@@ -227,6 +262,9 @@ public final class McpServer {
                 buf.reset();
                 buf.write(tail, 0, tailLen);
             }
+            // The scanner has read past the frame end; start it over on the
+            // tail so the next call does not carry stale depth/token state.
+            scanner.reset();
             if (asyncToolCalls) {
                 dispatchAsync(msg);
             } else {
@@ -239,6 +277,7 @@ public final class McpServer {
             // a parse error, so clear the buffer rather than risk looping.
             sendError(null, -32700, "Parse error: " + e.getMessage());
             buf.reset();
+            scanner.reset();
             return true;
         }
     }
@@ -257,30 +296,50 @@ public final class McpServer {
             return;
         }
         Object idObj = msg.get("id");
-        // Track every request that has an id — numeric or string — so EOF
-        // waits for its response. A missing id is a notification: nothing to
-        // reply to, so it needs no tracking.
-        String idKey = idObj == null ? null : String.valueOf(idObj);
-        if (idKey == null) {
+        // Track every request that has an id — numeric or string, including
+        // non-numeric strings — so EOF waits for its response and a
+        // cancellation can find it. A missing id is a notification: nothing
+        // to reply to, so it needs no tracking.
+        String rawId = idKey(idObj);
+        if (rawId == null) {
             Thread t = Thread.ofVirtual().name("tool-call-anon")
                     .unstarted(() -> safeHandle(msg));
             t.start();
             return;
         }
         String key = "call-" + toolCallSeq.incrementAndGet();
-        Thread[] holder = new Thread[1];
-        Thread t = Thread.ofVirtual().name("tool-call-" + idKey).unstarted(() -> {
+        AtomicBoolean cancelled = new AtomicBoolean(false);
+        ToolWorker[] holder = new ToolWorker[1];
+        Thread t = Thread.ofVirtual().name("tool-call-" + rawId).unstarted(() -> {
+            // A cancel that won the race against start() must still stop the
+            // work; the interrupt flag alone is not dependable pre-start.
+            if (cancelled.get()) return;
             try {
                 safeHandle(msg);
             } finally {
                 inFlightToolCalls.remove(key, holder[0]);
-                toolKeyById.remove(idKey, key);
+                toolKeyById.remove(rawId, key);
             }
         });
-        holder[0] = t;
-        toolKeyById.put(idKey, key);
-        inFlightToolCalls.put(key, t);
+        holder[0] = new ToolWorker(t, cancelled);
+        toolKeyById.put(rawId, key);
+        inFlightToolCalls.put(key, holder[0]);
         t.start();
+    }
+
+    /**
+     * Canonical, type-preserving map key for a JSON-RPC request id. JSON-RPC
+     * 2.0 allows Number or String ids; {@code String.valueOf} would collapse
+     * a numeric {@code 1} and the string {@code "1"} onto the same key (and
+     * a non-numeric string is not usable by {@code coerceId} at all). The
+     * type prefix keeps every id distinct so cancellation targets the worker
+     * that actually owns the id.
+     */
+    private static String idKey(Object idObj) {
+        if (idObj == null) return null;
+        if (idObj instanceof String s) return "s:" + s;
+        if (idObj instanceof Number n) return "n:" + n;
+        return "o:" + idObj;
     }
 
     /**
@@ -297,167 +356,6 @@ public final class McpServer {
         }
     }
 
-    /**
-     * Returns the number of bytes in {@code bytes} that form exactly one
-     * complete top-level JSON value (object, array, or scalar), or {@code -1}
-     * if the buffer doesn't yet contain a complete value.
-     */
-    private int findObjectEnd(byte[] bytes) {
-        // Byte-shape fast-path: peek at the first non-whitespace byte. If
-        // it's not a valid start of a JSON value (RFC 8259 §3), the whole
-        // buffer is garbage — return bytes.length so the caller resets and
-        // replies with a Parse error. This is the only way to surface a
-        // Parse error for inputs like "garbage" or a stray "}" without
-        // hanging the server:
-        //   - Stray '}' or ']' would normally make nextToken() throw
-        //     "Unexpected close marker", which the catch below cannot
-        //     distinguish from a partial-keyword stream — we'd wait
-        //     forever for bytes that can never make the buffer valid.
-        //   - "garbage" throws "Unrecognized token" with no "end-of-input"
-        //     marker, which is also indistinguishable from a streaming
-        //     null/true/false (e.g. "{\"r\":n" throws "Unrecognized token
-        //     'n'" but more bytes will fix it).
-        //
-        // Validating the first byte ourselves is the cleanest way to
-        // separate garbage (caller resets) from any IOException raised
-        // mid-parse (caller waits for more bytes).
-        int firstNonWs = firstNonWhitespaceIndex(bytes);
-        if (firstNonWs < 0) return -1;   // all whitespace, wait for more
-        if (!isValidJsonValueStart(bytes[firstNonWs])) return bytes.length;
-
-        try (JsonParser p = json.getFactory().createParser(bytes)) {
-            JsonToken first = p.nextToken();
-            if (first == null) return -1;
-            if (first.isScalarValue()) {
-                return bytes.length;
-            }
-            int depth = 1;
-            while (depth > 0) {
-                JsonToken t = p.nextToken();
-                if (t == null) return -1;
-                if (t == JsonToken.START_OBJECT || t == JsonToken.START_ARRAY) depth++;
-                else if (t == JsonToken.END_OBJECT || t == JsonToken.END_ARRAY) depth--;
-            }
-            // For byte-array parsers, Jackson's getByteOffset() can return
-            // -1; in that case the only safe assumption is to consume the
-            // whole buffer (next round will see what's left, if anything).
-            long off = p.currentLocation().getByteOffset();
-            return off < 0 ? bytes.length : (int) off;
-        } catch (IOException e) {
-            // We already vetted the first byte above, so an IOException
-            // here is *usually* "buffer is incomplete, more bytes will
-            // fix it". But not always: a buffer like `{"k":}` or
-            // `{"k":nil}` has a valid first byte, fails mid-structure,
-            // and the bytes that follow will never make it parse. The
-            // caller has no way to recover from that, so we must surface
-            // a Parse error rather than hang waiting for more.
-            //
-            // Distinguishing the two from Jackson's exception alone is
-            // imperfect (the parser doesn't track "I was mid-token vs
-            // full token" in a way we can read), but the message text
-            // gives us enough signal to cover every realistic case:
-            //   * JsonEOFException — always EOF
-            //   * "Unexpected end-of-input" in the message — EOF
-            //   * "Decimal point not followed by a digit" / "Exponent
-            //     indicator not followed by a digit" — partial number
-            //     (e.g. `{"r":1.}` is waiting for more digits)
-            //   * "Unrecognized token 'X'" where X is a strict prefix
-            //     of null/true/false — partial keyword (e.g. `{"r":n`
-            //     could still become `{"r":null}`)
-            //   * everything else — structural error
-            if (isStreamingIncomplete(e, bytes.length)) return -1;
-            return bytes.length;
-        }
-    }
-
-    /**
-     * Distinguishes "more bytes will fix this" from "this buffer can
-     * never be valid JSON" for an exception thrown from the inner
-     * Jackson parser in {@link #findObjectEnd}. See the catch block
-     * above for the rationale; the messages checked here are the ones
-     * Jackson 2.17 emits for streaming-incomplete inputs.
-     */
-    private static boolean isStreamingIncomplete(IOException e, int bufferLength) {
-        if (e instanceof JsonEOFException) return true;
-        if (!(e instanceof JsonParseException jpe)) return false;
-        String msg = jpe.getOriginalMessage();
-        if (msg == null) return false;
-        if (msg.contains("end-of-input")) return true;
-        long loc = jpe.getLocation() != null ? jpe.getLocation().getByteOffset() : -1;
-        if (msg.contains("Decimal point not followed by a digit")
-                || msg.contains("Exponent indicator not followed by a digit")) {
-            // The parser names the offending character. Only a trailing
-            // decimal point (e.g. `{"r":1.` at EOF) can be extended by more
-            // digits; any other character (`}`, `e`, a second `.`, space,
-            // ...) is a mismatch that more bytes cannot fix.
-            return ".".equals(extractQuotedToken(msg)) && loc == bufferLength - 1;
-        }
-        if (msg.startsWith("Unrecognized token")) {
-            // Only a token that ends at the buffer end could be extended
-            // into a valid keyword; a token followed by any other character
-            // is a mismatch that more bytes cannot fix.
-            if (loc >= 0 && loc < bufferLength) return false;
-            String token = extractQuotedToken(msg);
-            return token != null && isPrefixOfValidKeyword(token);
-        }
-        return false;
-    }
-
-    /**
-     * Pulls the first single-quoted substring out of a Jackson error
-     * message. Returns null if the message doesn't match the
-     * "… 'X' …" shape Jackson uses for token-name errors.
-     */
-    private static String extractQuotedToken(String msg) {
-        int open = msg.indexOf('\'');
-        if (open < 0) return null;
-        int close = msg.indexOf('\'', open + 1);
-        if (close < 0) return null;
-        return msg.substring(open + 1, close);
-    }
-
-    /**
-     * True if {@code token} is a non-empty strict prefix of a valid JSON
-     * literal keyword. The empty string and a complete keyword both
-     * return false — we only treat "more bytes might extend this" as
-     * incomplete, never "this exact buffer is the prefix of a valid
-     * input".
-     */
-    private static boolean isPrefixOfValidKeyword(String token) {
-        if (token.isEmpty()) return false;
-        return "null".startsWith(token) && !token.equals("null")
-                || "true".startsWith(token) && !token.equals("true")
-                || "false".startsWith(token) && !token.equals("false");
-    }
-
-    /**
-     * @return index of the first non-whitespace byte, or -1 if the buffer
-     *         is empty or all-whitespace. Whitespace here is space, tab,
-     *         CR, and LF — the same set Jackson skips between tokens.
-     */
-    private static int firstNonWhitespaceIndex(byte[] bytes) {
-        for (int i = 0; i < bytes.length; i++) {
-            byte b = bytes[i];
-            if (b == (byte) ' ' || b == (byte) '\t' || b == (byte) '\n' || b == (byte) '\r') {
-                continue;
-            }
-            return i;
-        }
-        return -1;
-    }
-
-    /**
-     * @return true if {@code b} can legally start a top-level JSON value
-     *         per RFC 8259 §3 (object, array, string, number, true, false,
-     *         null). Used by {@link #findObjectEnd} to short-circuit on
-     *         garbage before invoking the parser.
-     */
-    private static boolean isValidJsonValueStart(byte b) {
-        return b == (byte) '{' || b == (byte) '[' || b == (byte) '"'
-                || b == (byte) 't' || b == (byte) 'f' || b == (byte) 'n'
-                || b == (byte) '-' || (b >= (byte) '0' && b <= (byte) '9');
-    }
-
     public void stop() {
         running.set(false);
         stdin.close();
@@ -470,8 +368,9 @@ public final class McpServer {
         }
         // Interrupt any in-flight tools/call workers so they don't keep
         // running against a closing stdin.
-        for (Thread t : inFlightToolCalls.values()) {
-            t.interrupt();
+        for (ToolWorker w : inFlightToolCalls.values()) {
+            w.cancelled().set(true);
+            w.thread().interrupt();
         }
     }
 
@@ -533,17 +432,26 @@ public final class McpServer {
 
         if (id == null) {
             if ("notifications/cancelled".equals(method)) {
-                Long cancelledId = coerceId(params == null ? null : params.get("id"));
+                Object cancelledIdObj = params == null ? null : params.get("id");
+                // Server→client requests are correlated by numeric id.
+                Long cancelledId = coerceId(cancelledIdObj);
                 if (cancelledId != null) {
                     CompletableFuture<JsonNode> fut = pending.remove(cancelledId);
                     if (fut != null) fut.cancel(true);
-                    // Also interrupt an in-flight tools/call worker. The
-                    // read loop is the only thread that can receive this
-                    // notification during a slow tool call, so reaching
-                    // here means the call has been running on a worker.
-                    String key = toolKeyById.remove(String.valueOf(cancelledId));
-                    Thread tool = key == null ? null : inFlightToolCalls.remove(key);
-                    if (tool != null) tool.interrupt();
+                }
+                // Also interrupt an in-flight tools/call worker. The read
+                // loop is the only thread that can receive this notification
+                // during a slow tool call, so reaching here means the call has
+                // been running on a worker. idKey preserves the id's type so
+                // a numeric 1, a string "1", and a non-numeric string each
+                // resolve to their own worker (JSON-RPC allows all three).
+                if (cancelledIdObj != null) {
+                    String key = toolKeyById.remove(idKey(cancelledIdObj));
+                    ToolWorker tool = key == null ? null : inFlightToolCalls.remove(key);
+                    if (tool != null) {
+                        tool.cancelled().set(true);
+                        tool.thread().interrupt();
+                    }
                 }
                 return;
             }
@@ -806,6 +714,16 @@ public final class McpServer {
             for (Tool t : byName.values()) out.add(t.definition());
             return out;
         }
+    }
+
+    /**
+     * {@link ByteArrayOutputStream} that exposes its backing array so the
+     * read loop's {@link FrameScanner} can scan in place. Without this the
+     * scanner would need {@code toByteArray()}, an O(n) copy on every chunk
+     * that made large frames quadratic all on its own.
+     */
+    static final class ExposedBuffer extends ByteArrayOutputStream {
+        byte[] backing() { return buf; }
     }
 
     /**

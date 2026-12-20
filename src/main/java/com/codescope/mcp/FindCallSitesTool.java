@@ -108,7 +108,8 @@ public final class FindCallSitesTool extends AbstractMcpTool {
         Path projectRoot = resolveProjectRoot(args);
         boolean refresh = optionalBool(args, "refresh");
         boolean includeTests = optionalBool(args, "include_tests");
-        int offset = optionalInt(args, "offset") == null ? 0 : optionalInt(args, "offset");
+        Integer offsetArg = optionalInt(args, "offset");
+        int offset = offsetArg == null ? 0 : offsetArg;
         Integer limitArg = optionalInt(args, "limit");
         int limit = limitArg == null ? FindCallSitesService.NO_LIMIT : limitArg;
 

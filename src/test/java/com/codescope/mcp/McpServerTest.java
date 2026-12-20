@@ -291,6 +291,32 @@ class McpServerTest {
     }
 
     @Test
+    void persistentScannerHandlesFrameSplitAcrossChunks() throws Exception {
+        // The read loop's production path: one FrameScanner carries state
+        // across appends, so a request delivered in small pieces is scanned
+        // once. Exercised here with ExposedBuffer, the same buffer type run()
+        // uses.
+        McpServer s = new McpServer();
+        McpServer.ExposedBuffer buf = new McpServer.ExposedBuffer();
+        FrameScanner scanner = new FrameScanner();
+        String req = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}";
+        byte[] bytes = req.getBytes(StandardCharsets.UTF_8);
+        boolean dispatched = false;
+        for (int i = 0; i < bytes.length && !dispatched; i += 5) {
+            int end = Math.min(i + 5, bytes.length);
+            buf.write(bytes, i, end - i);
+            dispatched = s.tryParseAndDispatch(buf, false, scanner);
+            if (!dispatched) {
+                assertEquals(req.substring(0, end).length(), buf.size(),
+                        "incomplete buffer must be preserved untouched");
+            }
+        }
+        assertTrue(dispatched, "frame should dispatch once the closing brace arrives");
+        JsonNode resp = readOne();
+        assertEquals(1, resp.path("id").asInt(), "expected the ping response, got: " + resp);
+    }
+
+    @Test
     void garbageInputTriggersParseErrorAndDoesNotHang() throws Exception {
         // Regression: non-JSON garbage (e.g. 'g' from a buggy host) used to
         // make findObjectEnd return -1 for every IOException, so the
@@ -844,6 +870,87 @@ class McpServerTest {
         String text = lines.get(0).path("result").path("content").get(0).path("text").asText();
         assertTrue(text.contains("interrupted"),
                 "cancellation should interrupt the tool thread, got: " + text);
+    }
+
+    @Test
+    void cancellationInterruptsStringIdToolCall() throws Exception {
+        // JSON-RPC allows string ids. A non-numeric id must still be
+        // cancellable; the previous String.valueOf keying made coerceId
+        // reject it, so the notification was silently dropped.
+        CountDownLatch started = new CountDownLatch(1);
+        McpServer s = new McpServer().register(new StubTool("slow", Map.of(), args -> {
+            started.countDown();
+            try {
+                Thread.sleep(30_000);
+                return Tool.ToolResult.text("completed");
+            } catch (InterruptedException e) {
+                return Tool.ToolResult.text("interrupted");
+            }
+        }));
+
+        ByteArrayOutputStream buf = new ByteArrayOutputStream();
+        buf.write(("{\"jsonrpc\":\"2.0\",\"id\":\"abc\",\"method\":\"tools/call\","
+                + "\"params\":{\"name\":\"slow\",\"arguments\":{}}}")
+                .getBytes(StandardCharsets.UTF_8));
+        assertTrue(s.tryParseAndDispatch(buf, true));
+        assertTrue(started.await(5, TimeUnit.SECONDS), "tool did not start");
+
+        s.handle(Map.of("jsonrpc", "2.0", "method", "notifications/cancelled",
+                "params", Map.of("id", "abc")));
+
+        List<JsonNode> lines = awaitLines(outBuf, 1);
+        assertEquals("abc", lines.get(0).path("id").asText(),
+                "response must echo the string id, got: " + lines.get(0));
+        String text = lines.get(0).path("result").path("content").get(0).path("text").asText();
+        assertTrue(text.contains("interrupted"),
+                "cancellation should interrupt the string-id tool thread, got: " + text);
+    }
+
+    @Test
+    void numericAndStringIdOnesCancelDistinctWorkers() throws Exception {
+        // Regression: toolKeyById was keyed on String.valueOf(id), so the
+        // numeric id 1 and the string id "1" collided and a cancel for one
+        // interrupted the other. Both must be independently cancellable.
+        CountDownLatch bothStarted = new CountDownLatch(2);
+        McpServer s = new McpServer().register(new StubTool("slow", Map.of(), args -> {
+            bothStarted.countDown();
+            try {
+                Thread.sleep(30_000);
+                return Tool.ToolResult.text("completed");
+            } catch (InterruptedException e) {
+                return Tool.ToolResult.text("interrupted");
+            }
+        }));
+
+        ByteArrayOutputStream buf = new ByteArrayOutputStream();
+        buf.write(("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\","
+                + "\"params\":{\"name\":\"slow\",\"arguments\":{}}}"
+                + "{\"jsonrpc\":\"2.0\",\"id\":\"1\",\"method\":\"tools/call\","
+                + "\"params\":{\"name\":\"slow\",\"arguments\":{}}}")
+                .getBytes(StandardCharsets.UTF_8));
+        assertTrue(s.tryParseAndDispatch(buf, true), "first tools/call should dispatch");
+        assertTrue(s.tryParseAndDispatch(buf, true), "second tools/call should dispatch");
+        assertTrue(bothStarted.await(5, TimeUnit.SECONDS), "both tools should start");
+
+        // Cancel the string "1" — only that worker is interrupted.
+        s.handle(Map.of("jsonrpc", "2.0", "method", "notifications/cancelled",
+                "params", Map.of("id", "1")));
+        List<JsonNode> lines = awaitLines(outBuf, 1);
+        assertEquals("1", lines.get(0).path("id").asText(),
+                "expected the string-id worker's response, got: " + lines.get(0));
+        assertTrue(lines.get(0).path("result").path("content").get(0).path("text").asText()
+                        .contains("interrupted"),
+                "string-id worker should be interrupted, got: " + lines.get(0));
+
+        // The numeric 1 worker is still running; cancelling it must work too.
+        s.handle(Map.of("jsonrpc", "2.0", "method", "notifications/cancelled",
+                "params", Map.of("id", 1)));
+        lines = awaitLines(outBuf, 2);
+        assertEquals(1, lines.get(1).path("id").asInt(),
+                "expected the numeric-id worker's response, got: " + lines.get(1));
+        assertTrue(lines.get(1).path("result").path("content").get(0).path("text").asText()
+                        .contains("interrupted"),
+                "numeric-id worker should be interrupted, got: " + lines.get(1));
     }
 
     // --- helpers ---

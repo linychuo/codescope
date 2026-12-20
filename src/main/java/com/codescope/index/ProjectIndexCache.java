@@ -148,9 +148,24 @@ public final class ProjectIndexCache {
                 : IndexFingerprint.cacheDir().resolve("index-" + fingerprint + ".ser");
         if (!refresh && cacheFile != null) {
             ProjectIndex cached = ProjectIndexStore.load(cacheFile);
-            if (cached != null) return cached;
+            if (cached != null) {
+                // Carry the freshness metadata onto the loaded index so the
+                // service layer can expose it even when the serialized cache
+                // predates the field.
+                cached.setFingerprint(fingerprint);
+                if (cached.builtAtMillis() == 0) {
+                    try {
+                        cached.setBuiltAtMillis(Files.getLastModifiedTime(cacheFile).toMillis());
+                    } catch (IOException ignored) {
+                        // Best-effort: the builtAt field stays 0 (unknown).
+                    }
+                }
+                return cached;
+            }
         }
         ProjectIndex built = buildIndexFromSources(key);
+        built.setFingerprint(fingerprint);
+        built.setBuiltAtMillis(System.currentTimeMillis());
         if (cacheFile != null) {
             try {
                 ProjectIndexStore.save(built, cacheFile);
@@ -238,5 +253,40 @@ public final class ProjectIndexCache {
         List<String> skipped = index.skippedFiles();
         if (skipped.isEmpty()) return message;
         return message + " (skipped " + skipped.size() + " unparseable file(s))";
+    }
+
+    /**
+     * Freshness metadata for the {@code index} block every tool result now
+     * carries. {@code fingerprint} is the {@link IndexFingerprint} of the
+     * sources the index was built from; {@code builtAt} is the build time in
+     * ISO-8601 (or null when unknown). Together they let a caller see that a
+     * process-lifetime cache entry may predate their edits, instead of the
+     * tool silently returning a stale chain with no hint.
+     */
+    public static Map<String, Object> indexFreshness(ProjectIndex index) {
+        Map<String, Object> out = new LinkedHashMap<>();
+        String fingerprint = index == null ? null : index.fingerprint();
+        out.put("fingerprint", fingerprint);
+        out.put("builtAt", index == null || index.builtAtMillis() == 0
+                ? null
+                : java.time.Instant.ofEpochMilli(index.builtAtMillis()).toString());
+        return out;
+    }
+
+    /**
+     * Appends a compact freshness note to a user-facing message when the
+     * index carries a fingerprint. The full fingerprint and build time are
+     * in the {@code index} envelope block; this suffix is the at-a-glance
+     * signal that the result may be stale after edits.
+     */
+    public static String withIndexSuffix(String message, ProjectIndex index) {
+        if (index == null || index.fingerprint() == null) return message;
+        String fp = index.fingerprint();
+        String shortFp = fp.length() > 12 ? fp.substring(0, 12) : fp;
+        String built = index.builtAtMillis() == 0
+                ? "unknown"
+                : java.time.Instant.ofEpochMilli(index.builtAtMillis()).toString();
+        return message + " (index " + shortFp + "…, built " + built
+                + "; pass refresh=true after editing sources)";
     }
 }

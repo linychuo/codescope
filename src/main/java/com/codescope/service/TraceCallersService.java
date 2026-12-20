@@ -134,6 +134,7 @@ public final class TraceCallersService {
             message = message + MethodResolver.overloadUnionSuffix(seeds, "callers");
         }
         message = ProjectIndexCache.withSkippedFilesSuffix(message, index);
+        message = ProjectIndexCache.withIndexSuffix(message, index);
 
         Map<String, Object> out = new LinkedHashMap<>();
         // Issue #9: attach the source line for each node's declaration
@@ -147,6 +148,7 @@ public final class TraceCallersService {
         // envelope field for clients that key off it.
         out.put("status", "ok");
         out.put("message", message);
+        out.put("index", ProjectIndexCache.indexFreshness(index));
         try {
             return json.writeValueAsString(out);
         } catch (JsonProcessingException e) {

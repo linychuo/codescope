@@ -29,7 +29,7 @@ final class IndexFingerprint {
      * Bump when the serialized index layout changes, so caches written by
      * an older build are invalidated instead of failing to deserialize.
      */
-    private static final String VERSION = "codescope-index-v1";
+    private static final String VERSION = "codescope-index-v2";
 
     private static final int MAX_DEPTH = 12;
 

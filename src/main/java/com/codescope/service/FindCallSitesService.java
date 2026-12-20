@@ -159,19 +159,26 @@ public final class FindCallSitesService {
             message = message + MethodResolver.overloadUnionSuffix(seeds, "call sites");
         }
         message = ProjectIndexCache.withSkippedFilesSuffix(message, index);
+        message = ProjectIndexCache.withIndexSuffix(message, index);
 
         // Pagination applies to the fully-built, stably-sorted list so the
         // window is deterministic across calls (the union's map iteration
         // order is not part of the contract).
         SourceSnippet snippets = SourceSnippet.against(index, projectRoot);
-        List<Map<String, Object>> allSites = buildCallSitesArray(index, union, snippets);
-        int total = allSites.size();
-        List<Map<String, Object>> page = paginate(allSites, offset, limit);
+        List<Map.Entry<MethodKey, ProjectIndex.CallSite>> flat =
+                collectCallSitePairs(index, union);
+        int total = flat.size();
+        List<Map.Entry<MethodKey, ProjectIndex.CallSite>> page =
+                paginatePairs(flat, offset, limit);
         if (page.size() < total) {
             message = message + " (showing " + Math.min((long) offset + 1, total)
                     + "-" + ((long) offset + page.size()) + " of " + total
                     + "; pass offset/limit to paginate)";
         }
+        // Only the page's rows are materialized into JSON (with snippets);
+        // the full set stays as lightweight (caller, site) pairs so a small
+        // limit does not pay to format every site in the project.
+        List<Map<String, Object>> pageJson = buildCallSitesArray(index, page, snippets);
 
         Map<String, Object> out = new LinkedHashMap<>();
         ProjectIndex.SourceLoc targetLoc = index.declarationOf(display);
@@ -195,7 +202,8 @@ public final class FindCallSitesService {
         out.put("status", "ok");
         out.put("message", message);
         out.put("total", total);
-        out.put("call_sites", page);
+        out.put("index", ProjectIndexCache.indexFreshness(index));
+        out.put("call_sites", pageJson);
         try {
             return json.writeValueAsString(out);
         } catch (JsonProcessingException e) {
@@ -278,8 +286,8 @@ public final class FindCallSitesService {
      * {@link #NO_LIMIT} ({@code Integer.MAX_VALUE}) plus an offset cannot
      * overflow.
      */
-    private static List<Map<String, Object>> paginate(
-            List<Map<String, Object>> all, int offset, int limit) {
+    private static List<Map.Entry<MethodKey, ProjectIndex.CallSite>> paginatePairs(
+            List<Map.Entry<MethodKey, ProjectIndex.CallSite>> all, int offset, int limit) {
         if (offset >= all.size()) return List.of();
         int to = (int) Math.min((long) offset + limit, all.size());
         return List.copyOf(all.subList(offset, to));
@@ -311,16 +319,14 @@ public final class FindCallSitesService {
     }
 
     /**
-     * Flattens the per-caller call-site map into a list of objects sorted
-     * by (caller_file, caller_line, call_site.line) for stable output.
-     * Each entry has: caller (short signature), caller_file, caller_line,
-     * call_site (file, line). Caller file/line come from
-     * {@link ProjectIndex#declarationOf} and are null/0 if the caller is
-     * itself a library method (rare but possible).
+     * Flattens the per-caller call-site map into (caller, site) pairs sorted
+     * by (caller_file, caller_line, call_site.line) for stable output. The
+     * pairs are lightweight — no snippet reads, no per-row maps — so sorting
+     * the full set and then formatting only the requested page keeps a small
+     * {@code limit} from paying for every call site in the project.
      */
-    private static List<Map<String, Object>> buildCallSitesArray(
-            ProjectIndex index, Map<MethodKey, List<ProjectIndex.CallSite>> union,
-            SourceSnippet snippets) {
+    private static List<Map.Entry<MethodKey, ProjectIndex.CallSite>> collectCallSitePairs(
+            ProjectIndex index, Map<MethodKey, List<ProjectIndex.CallSite>> union) {
         List<Map.Entry<MethodKey, ProjectIndex.CallSite>> flat = new ArrayList<>();
         for (Map.Entry<MethodKey, List<ProjectIndex.CallSite>> e : union.entrySet()) {
             for (ProjectIndex.CallSite loc : e.getValue()) {
@@ -338,9 +344,21 @@ public final class FindCallSitesService {
                     return decl != null ? decl.line() : 0;
                 })
                 .thenComparingInt(e -> e.getValue().line()));
+        return flat;
+    }
 
-        List<Map<String, Object>> out = new ArrayList<>(flat.size());
-        for (Map.Entry<MethodKey, ProjectIndex.CallSite> e : flat) {
+    /**
+     * Formats the already-selected page of (caller, site) pairs into the
+     * response rows. Each entry has: caller (short signature), caller_file,
+     * caller_line, call_site (file, line, snippet). Caller file/line come
+     * from {@link ProjectIndex#declarationOf} and are null/0 if the caller is
+     * itself a library method (rare but possible).
+     */
+    private static List<Map<String, Object>> buildCallSitesArray(
+            ProjectIndex index, List<Map.Entry<MethodKey, ProjectIndex.CallSite>> page,
+            SourceSnippet snippets) {
+        List<Map<String, Object>> out = new ArrayList<>(page.size());
+        for (Map.Entry<MethodKey, ProjectIndex.CallSite> e : page) {
             ProjectIndex.SourceLoc decl = index.declarationOf(e.getKey());
             Map<String, Object> callSite = new LinkedHashMap<>();
             callSite.put("file", e.getValue().file());

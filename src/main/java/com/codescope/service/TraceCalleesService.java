@@ -108,6 +108,7 @@ public final class TraceCalleesService {
         CalleeChainAnalyzer.Result r = analyzer.traceCallees(index, display, seeds, className);
 
         String message = ProjectIndexCache.withSkippedFilesSuffix(r.message(), index);
+        message = ProjectIndexCache.withIndexSuffix(message, index);
 
         Map<String, Object> out = new LinkedHashMap<>();
         // Issue #9 follow-up, mirror of TraceCallersService: resolve snippets
@@ -119,6 +120,7 @@ public final class TraceCalleesService {
         out.put("target", r.root().toJson(snippets::line, "callees"));
         out.put("status", "ok");
         out.put("message", message);
+        out.put("index", ProjectIndexCache.indexFreshness(index));
         try {
             return json.writeValueAsString(out);
         } catch (JsonProcessingException e) {

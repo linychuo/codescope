@@ -280,11 +280,39 @@ public final class ProjectIndex implements Serializable {
      */
     private String root;
 
+    /**
+     * Content-and-mtime fingerprint of the tree this index was built from
+     * (see {@link IndexFingerprint}), or null for a hand-built index (tests)
+     * or a cache written before this field existed. Surfaced in tool results
+     * so a caller can tell whether the process-lifetime cache may be stale
+     * after editing sources.
+     */
+    private String fingerprint;
+
+    /**
+     * Wall-clock time (epoch millis) the index was built, or 0 when unknown
+     * (hand-built index / old cache). Paired with {@link #fingerprint} in the
+     * result envelope.
+     */
+    private long builtAtMillis;
+
     /** Records the root the index's relative paths are relative to. */
     public void setRoot(String root) { this.root = root; }
 
     /** The root the index's relative paths are relative to, or null. */
     public String root() { return root; }
+
+    /** Records the source fingerprint this index was built from, or null. */
+    public void setFingerprint(String fingerprint) { this.fingerprint = fingerprint; }
+
+    /** The source fingerprint this index was built from, or null. */
+    public String fingerprint() { return fingerprint; }
+
+    /** Records the build time (epoch millis); 0 means unknown. */
+    public void setBuiltAtMillis(long builtAtMillis) { this.builtAtMillis = builtAtMillis; }
+
+    /** The build time (epoch millis), or 0 when unknown. */
+    public long builtAtMillis() { return builtAtMillis; }
 
     /** Records a source file that the indexer could not parse, for diagnostic reporting. */
     public void recordSkippedFile(String path, String reason) {
