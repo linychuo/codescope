@@ -146,18 +146,7 @@ final class IndexFingerprint {
                         continue;
                     }
                     if (tmpPath != null && p.startsWith(tmpPath)) continue;
-                    md.update(p.toString().getBytes(StandardCharsets.UTF_8));
-                    try {
-                        md.update(Long.toString(Files.getLastModifiedTime(p).toMillis())
-                                .getBytes(StandardCharsets.UTF_8));
-                        if (Files.isRegularFile(p)) {
-                            md.update(Long.toString(Files.size(p)).getBytes(StandardCharsets.UTF_8));
-                        } else {
-                            md.update("dir".getBytes(StandardCharsets.UTF_8));
-                        }
-                    } catch (IOException e) {
-                        md.update("missing".getBytes(StandardCharsets.UTF_8));
-                    }
+                    digestClasspathEntry(md, p);
                 }
             }
 
@@ -170,6 +159,52 @@ final class IndexFingerprint {
             return sb.toString();
         } catch (Exception e) {
             return null;
+        }
+    }
+
+    /**
+     * Folds one classpath entry into the fingerprint. For jars this is an
+     * entry-level digest (name + size + CRC) rather than just mtime + size:
+     * a mirror/CI cache that preserves mtime can otherwise serve a stale
+     * index when a same-size jar's bytes change (issue #16 residual 3). The
+     * central directory is read without decompressing the archive.
+     */
+    private static void digestClasspathEntry(MessageDigest md, Path p) {
+        md.update(p.toString().getBytes(StandardCharsets.UTF_8));
+        try {
+            md.update(Long.toString(Files.getLastModifiedTime(p).toMillis())
+                    .getBytes(StandardCharsets.UTF_8));
+        } catch (IOException e) {
+            md.update("missing".getBytes(StandardCharsets.UTF_8));
+        }
+        if (Files.isDirectory(p)) {
+            md.update("dir".getBytes(StandardCharsets.UTF_8));
+            return;
+        }
+        md.update(Long.toString(fileSize(p)).getBytes(StandardCharsets.UTF_8));
+        if (!p.getFileName().toString().toLowerCase(java.util.Locale.ROOT).endsWith(".jar")) {
+            return;
+        }
+        try (java.util.zip.ZipFile zip = new java.util.zip.ZipFile(p.toFile())) {
+            List<java.util.zip.ZipEntry> entries = new ArrayList<>();
+            var e = zip.entries();
+            while (e.hasMoreElements()) entries.add(e.nextElement());
+            entries.sort(Comparator.comparing(java.util.zip.ZipEntry::getName));
+            for (java.util.zip.ZipEntry ze : entries) {
+                md.update(ze.getName().getBytes(StandardCharsets.UTF_8));
+                md.update(Long.toString(ze.getSize()).getBytes(StandardCharsets.UTF_8));
+                md.update(Long.toString(ze.getCrc()).getBytes(StandardCharsets.UTF_8));
+            }
+        } catch (IOException | RuntimeException ex) {
+            md.update("unreadable".getBytes(StandardCharsets.UTF_8));
+        }
+    }
+
+    private static long fileSize(Path p) {
+        try {
+            return Files.size(p);
+        } catch (IOException e) {
+            return -1L;
         }
     }
 

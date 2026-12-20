@@ -1,6 +1,7 @@
 package com.codescope.index;
 
 import static org.junit.jupiter.api.Assertions.*;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.FileTime;
@@ -90,5 +91,35 @@ class IndexFingerprintTest {
         String after = IndexFingerprint.compute(tmp, false, List.of(jar.toString()));
         assertEquals(before, after,
                 "a classpath entry under java.io.tmpdir must not affect the fingerprint");
+    }
+
+    private static void writeJar(Path jar, String entryName, String content) throws Exception {
+        try (java.util.zip.ZipOutputStream zos =
+                     new java.util.zip.ZipOutputStream(Files.newOutputStream(jar))) {
+            zos.putNextEntry(new java.util.zip.ZipEntry(entryName));
+            zos.write(content.getBytes(StandardCharsets.UTF_8));
+            zos.closeEntry();
+        }
+    }
+
+    @Test
+    void classpathJarContentChangeWithSameSizeAndMtimeIsFingerprinted() throws Exception {
+        // Issue #16 residual 3: a jar whose bytes change while size and mtime
+        // stay the same must still invalidate the cache.
+        Path root = Files.createDirectory(Path.of("target/fp-jar-root"));
+        Path jar = root.resolve("lib.jar");
+        writeJar(jar, "com/acme/A.txt", "aaaa");
+        long mtime = Files.getLastModifiedTime(jar).toMillis();
+        String before = IndexFingerprint.compute(root, false, List.of(jar.toString()));
+        writeJar(jar, "com/acme/A.txt", "bbbb");   // same entry name and size
+        Files.setLastModifiedTime(jar, FileTime.fromMillis(mtime));
+        String after = IndexFingerprint.compute(root, false, List.of(jar.toString()));
+        try {
+            assertNotEquals(before, after,
+                    "a same-size, same-mtime jar content swap must change the cache key");
+        } finally {
+            Files.deleteIfExists(jar);
+            Files.deleteIfExists(root);
+        }
     }
 }

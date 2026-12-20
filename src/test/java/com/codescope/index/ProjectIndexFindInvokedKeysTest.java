@@ -63,4 +63,22 @@ class ProjectIndexFindInvokedKeysTest {
                 "the inherited IBase edge must also be present — polymorphic callers are lost "
                         + "otherwise, got: " + out);
     }
+
+    @Test
+    void superInterfaceQueryIncludesSubInterfaceEdges() {
+        // Issue #16 residual 1: querying the super-interface must also walk
+        // DOWN into sub-interfaces that redeclare the method (List redeclares
+        // Collection#size), or those callers are silently missed.
+        ProjectIndex idx = new ProjectIndex();
+        MethodKey iSubM = new MethodKey("com.example.ISub", "m", 0, List.of());
+        MethodKey iBaseM = new MethodKey("com.example.IBase", "m", 0, List.of());
+        idx.recordInvocation(new MethodKey("com.example.CallerA", "go", 0, List.of()), iSubM);
+        idx.recordInvocation(new MethodKey("com.example.CallerB", "go", 0, List.of()), iBaseM);
+        idx.recordTypeHierarchy("com.example.ISub", "com.example.IBase");
+
+        List<MethodKey> out = idx.findInvokedKeys("com.example.IBase", "m", 0, null);
+        assertTrue(out.contains(iBaseM), "the IBase-declared edge must be present, got: " + out);
+        assertTrue(out.contains(iSubM),
+                "the sub-interface override's edge must be included, got: " + out);
+    }
 }

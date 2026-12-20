@@ -766,6 +766,11 @@ final class CallSiteVisitor extends ASTVisitor {
 
     @Override
     public boolean visit(ClassInstanceCreation node) {
+        // Record the created type's library supertypes too: `new ArrayList<>()`
+        // makes ArrayList → List → Collection navigable even when no call
+        // site's receiver is statically typed ArrayList (issue #16 residual 2).
+        ITypeBinding created = node.getType() == null ? null : node.getType().resolveBinding();
+        recordLibraryHierarchy(created);
         // Constructor: not virtual dispatch, receiver type is irrelevant
         // to the hierarchy filter. Pass null (unknown / not applicable).
         recordCall(node.resolveConstructorBinding(), node, null);

@@ -530,6 +530,35 @@ public final class ProjectIndex implements Serializable {
         return kt.contains(type);
     }
 
+    /**
+     * True if {@code type} belongs to the project's own type hierarchy: a
+     * declared type, or a transitive supertype of one. Library supertypes
+     * such as {@code java.util.Collection} are not, unless the project
+     * declares a subtype of them. Used to scope the downward walk in {@link
+     * #findInvokedKeys} to library queries.
+     */
+    private transient java.util.Set<String> projectHierarchyTypes;
+
+    public boolean isProjectHierarchyType(String type) {
+        if (type == null || type.isEmpty()) return false;
+        java.util.Set<String> s = projectHierarchyTypes;
+        if (s == null) {
+            s = new java.util.HashSet<>();
+            java.util.Deque<String> queue = new java.util.ArrayDeque<>();
+            for (MethodKey m : declarations.keySet()) {
+                if (s.add(m.declaringClass)) queue.addLast(m.declaringClass);
+            }
+            while (!queue.isEmpty()) {
+                String c = queue.removeFirst();
+                for (String p : supertypesOf(c)) {
+                    if (p != null && s.add(p)) queue.addLast(p);
+                }
+            }
+            projectHierarchyTypes = s;
+        }
+        return s.contains(type);
+    }
+
     private static String simpleName(String fqn) {
         int dot = fqn.lastIndexOf('.');
         return dot < 0 ? fqn : fqn.substring(dot + 1);
@@ -1516,12 +1545,17 @@ public final class ProjectIndex implements Serializable {
     public List<MethodKey> findInvokedKeys(String className, String methodName,
                                            Integer arity, List<String> paramTypes) {
         List<MethodKey> out = new ArrayList<>();
-        // Strict match plus FQN-suffix fallback, scoped to the
-        // caller's class. The helper handles the suffix fallback
-        // internally (iff strict added nothing AND paramTypes != null).
-        List<MethodKey> hits = matchStrictThenSuffix(
-                calls.keySet(), className, methodName, arity, paramTypes);
-        out.addAll(hits);
+        // Group the call-edge keys by declaring class once so the ancestor and
+        // descendant walks are O(1) per visited class instead of rescanning the
+        // whole call index per class — a query on a root type such as Object
+        // walks thousands of subtypes.
+        Map<String, List<MethodKey>> byClass = new java.util.HashMap<>();
+        for (MethodKey k : calls.keySet()) {
+            if (!k.methodName.equals(methodName)) continue;
+            byClass.computeIfAbsent(k.declaringClass, x -> new ArrayList<>()).add(k);
+        }
+        // Strict match plus FQN-suffix fallback, scoped to the caller's class.
+        out.addAll(matchInClass(byClass.get(className), arity, paramTypes));
         // Ancestor-walk pass (issue #3 sub-interface scenario): the
         // user's className is a sub-interface (e.g. ISub) that inherits the
         // method from a supertype (e.g. IBase), so the call edge may have
@@ -1545,14 +1579,11 @@ public final class ProjectIndex implements Serializable {
         }
         while (!queue.isEmpty()) {
             String cls = queue.removeFirst();
-            // Per-ancestor strict + FQN-suffix match. The helper's internal
-            // strict.isEmpty() check is what gives us the per-iteration
-            // semantics (a strict hit on one ancestor does not suppress the
-            // suffix pass on the next — the regression targeted by
-            // ProjectIndexFindInvokedKeysTest).
-            List<MethodKey> ancestorHits = matchStrictThenSuffix(
-                    calls.keySet(), cls, methodName, arity, paramTypes);
-            out.addAll(ancestorHits);
+            // Per-class strict + FQN-suffix match. The strict.isEmpty() check
+            // is what gives the per-iteration semantics (a strict hit on one
+            // ancestor does not suppress the suffix pass on the next — the
+            // regression targeted by ProjectIndexFindInvokedKeysTest).
+            out.addAll(matchInClass(byClass.get(cls), arity, paramTypes));
             Set<String> parents = supertypesOf(cls);
             if (parents != null) {
                 for (String p : parents) {
@@ -1560,7 +1591,58 @@ public final class ProjectIndex implements Serializable {
                 }
             }
         }
+        // Descendant walk: a sub-interface may redeclare the method (List
+        // redeclares Collection#size), so its call edges are recorded under
+        // the sub-interface key. Querying a library super-interface must
+        // include them — otherwise "who calls Collection#size" silently
+        // misses every caller JDT bound to List#size (issue #16 residual 1).
+        //
+        // Scoped to library queries: for a project type the upward
+        // declaration walk is authoritative, and a subclass's unrelated
+        // method must not leak into a query for a class that does not
+        // declare it (see ProjectIndexTypeHierarchyDirectionTest).
+        if (!isProjectHierarchyType(className)) {
+            java.util.Deque<String> subQueue = new java.util.ArrayDeque<>();
+            java.util.Set<String> subVisited = new java.util.HashSet<>();
+            subVisited.add(className);
+            for (String s : subtypesOf(className)) {
+                if (s != null && subVisited.add(s)) subQueue.addLast(s);
+            }
+            while (!subQueue.isEmpty()) {
+                String cls = subQueue.removeFirst();
+                out.addAll(matchInClass(byClass.get(cls), arity, paramTypes));
+                for (String s : subtypesOf(cls)) {
+                    if (s != null && subVisited.add(s)) subQueue.addLast(s);
+                }
+            }
+        }
         return out;
+    }
+
+    /**
+     * Strict-then-suffix match over a per-class candidate list: {@link
+     * #matchStrictThenSuffix} without the declaring-class filter. Returns the
+     * strict hits, or — when there are none and a paramTypes filter is set —
+     * the FQN-suffix hits.
+     */
+    private static List<MethodKey> matchInClass(List<MethodKey> candidates, Integer arity,
+                                                List<String> paramTypes) {
+        if (candidates == null || candidates.isEmpty()) return List.of();
+        List<MethodKey> strict = new ArrayList<>();
+        for (MethodKey k : candidates) {
+            if (arity != null && k.arity != arity.intValue()) continue;
+            if (paramTypes != null && !paramTypes.equals(k.parameterTypes)) continue;
+            strict.add(k);
+        }
+        if (!strict.isEmpty() || paramTypes == null) return strict;
+        List<MethodKey> suffix = new ArrayList<>();
+        for (MethodKey k : candidates) {
+            if (arity != null && k.arity != arity.intValue()) continue;
+            if (k.parameterTypes.size() != paramTypes.size()) continue;
+            if (!paramTypesMatchBySuffix(paramTypes, k.parameterTypes)) continue;
+            suffix.add(k);
+        }
+        return suffix;
     }
 
     public static final class AmbiguousMethodException extends Exception {
