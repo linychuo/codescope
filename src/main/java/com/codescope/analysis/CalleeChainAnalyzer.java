@@ -117,8 +117,7 @@ public final class CalleeChainAnalyzer {
         Set<MethodKey> directCalleesSeen = new HashSet<>();
         Set<MethodKey> rootCollected = new LinkedHashSet<>();
         for (MethodKey seed : effectiveSeeds) {
-            queue.addLast(new PathFrame(seed, root, seedAncestors, 0, true, rootContext,
-                    new java.util.HashSet<String>()));
+            queue.addLast(new PathFrame(seed, root, seedAncestors, 0, true, rootContext));
         }
 
         int nodes = 1;
@@ -212,12 +211,9 @@ public final class CalleeChainAnalyzer {
                 childAncestors.add(callee);
                 childAncestors.addAll(f.ancestors);
                 // Deeper frames ask "what does this method call?", so their
-                // context is the callee's own declaring class. The receiver
-                // types travel down so a framework delegation resolved one
-                // level below still knows which service was invoked.
+                // context is the callee's own declaring class.
                 queue.addLast(new PathFrame(callee, child, childAncestors, f.depth + 1, false,
-                        callee.declaringClass,
-                        calleeReceivers.getOrDefault(callee, java.util.Set.of())));
+                        callee.declaringClass));
                 nodes++;
                 if (nodes >= maxNodes) {
                     root.markNodeCapTruncated();
@@ -297,11 +293,10 @@ public final class CalleeChainAnalyzer {
 
     private record PathFrame(MethodKey key, CallNode node, Set<MethodKey> ancestors,
                              int depth, boolean isRoot, String contextClass,
-                             Set<String> receiverTypes,
                              Set<MethodKey> localCalleesSeen) {
         PathFrame(MethodKey key, CallNode node, Set<MethodKey> ancestors,
-                  int depth, boolean isRoot, String contextClass, Set<String> receiverTypes) {
-            this(key, node, ancestors, depth, isRoot, contextClass, receiverTypes, new HashSet<>());
+                  int depth, boolean isRoot, String contextClass) {
+            this(key, node, ancestors, depth, isRoot, contextClass, new HashSet<>());
         }
     }
 }

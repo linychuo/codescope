@@ -9,7 +9,6 @@ import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
-import java.util.Set;
 import java.util.stream.Stream;
 
 /**
@@ -71,8 +70,7 @@ final class IndexFingerprint {
             // a build-output tree (target/) can hold hundreds of thousands
             // of files that the index never reads.
             List<Path> files = new ArrayList<>();
-            Set<Path> generated = new java.util.HashSet<>();
-            collectFiles(projectRoot, files, generated);
+            collectFiles(projectRoot, files);
             files.sort(Comparator.comparing(Path::toString));
 
             // Sources and mapper XML: hash the content, not just path +
@@ -176,7 +174,7 @@ final class IndexFingerprint {
     }
 
     /** Collects the regular files under {@code root}, pruning excluded trees. */
-    private static void collectFiles(Path root, List<Path> out, Set<Path> generated) {
+    private static void collectFiles(Path root, List<Path> out) {
         try {
             Files.walkFileTree(root, java.util.EnumSet.noneOf(java.nio.file.FileVisitOption.class),
                     MAX_DEPTH, new java.nio.file.SimpleFileVisitor<>() {
@@ -203,7 +201,7 @@ final class IndexFingerprint {
                                 for (String gen : new String[]{
                                         "generated-sources", "generated-test-sources"}) {
                                     Path g = dir.resolve(gen);
-                                    if (Files.isDirectory(g)) walkInto(g, out, generated);
+                                    if (Files.isDirectory(g)) walkInto(g, out);
                                 }
                                 return java.nio.file.FileVisitResult.SKIP_SUBTREE;
                             }
@@ -231,11 +229,10 @@ final class IndexFingerprint {
     }
 
     /** Adds every regular file under {@code dir} (depth-bounded), best-effort. */
-    private static void walkInto(Path dir, List<Path> out, Set<Path> generated) {
+    private static void walkInto(Path dir, List<Path> out) {
         try (Stream<Path> s = Files.walk(dir, MAX_DEPTH)) {
             for (Path p : s.filter(Files::isRegularFile).toList()) {
                 out.add(p);
-                generated.add(p);
             }
         } catch (IOException e) {
             // best-effort: an unreadable generated tree just omits those files

@@ -300,13 +300,20 @@ public final class MapperXmlIndexer {
             // `active` is only the current expansion stack (cycle guard), not
             // a "already expanded" set: the same fragment may legitimately be
             // included twice in one statement and must expand both times.
-            String replacement = "";
-            if (frag != null && active.add(key)) {
+            String replacement;
+            if (frag == null) {
+                // The referenced fragment was not scanned. Keep the tag
+                // instead of silently deleting SQL text — the user can see
+                // and act on an unresolved include.
+                replacement = m.group(0);
+            } else if (active.add(key)) {
                 try {
                     replacement = expandIncludes(frag.text(), ns, fragments, active);
                 } finally {
                     active.remove(key);
                 }
+            } else {
+                replacement = "";   // cycle: drop the recursive include
             }
             m.appendReplacement(out, Matcher.quoteReplacement(replacement));
         }

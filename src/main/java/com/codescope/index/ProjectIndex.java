@@ -494,14 +494,20 @@ public final class ProjectIndex implements Serializable {
      * classpath. JDT synthesizes a missing type into the compilation unit's
      * package (a source {@code com.missing.Foo} is recovered as
      * {@code com.demo.Foo}), so the recorded receiver name no longer equals
-     * the name the user wrote and {@link #isComparable} rejects it. When the
-     * receiver is not a project-declared type, accept a simple-name match so
-     * querying the source FQN still finds the caller (issue #15 N9). The
-     * {@link #isKnownProjectType} guard keeps a real project type with the
-     * same simple name in another package from being mis-attributed.
+     * the name the user wrote and {@link #isComparable} rejects it. When
+     * <em>neither</em> the query class nor the receiver is a project-declared
+     * type, accept a simple-name match so querying the source FQN still finds
+     * the caller (issue #15 N9).
+     *
+     * <p>Both guards matter: requiring the query class to be a non-project
+     * type keeps a real project type from inheriting a same-simple-name
+     * library call, and requiring the receiver to be a non-project type keeps
+     * a real project type with the same simple name in another package from
+     * being mis-attributed.
      */
     private boolean recoveredNameMatch(String context, String receiverType) {
         if (context == null || receiverType == null) return false;
+        if (isKnownProjectType(context)) return false;
         if (isKnownProjectType(receiverType)) return false;
         return simpleName(context).equals(simpleName(receiverType));
     }
