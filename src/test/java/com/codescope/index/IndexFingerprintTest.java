@@ -46,6 +46,18 @@ class IndexFingerprintTest {
     }
 
     @Test
+    void targetGeneratedSourcesAreFingerprinted(@TempDir Path tmp) throws Exception {
+        Path file = tmp.resolve("target/generated-sources/annotations/com/x/G.java");
+        Files.createDirectories(file.getParent());
+        Files.writeString(file, "class G {}");
+        String before = IndexFingerprint.compute(tmp, false);
+        Files.writeString(file, "class G { int z; }");
+        String after = IndexFingerprint.compute(tmp, false);
+        assertNotEquals(before, after,
+                "target/generated-sources is indexed by the loader, so it must be in the key");
+    }
+
+    @Test
     void sameSizeSameMtimeContentChangeIsFingerprinted(@TempDir Path tmp) throws Exception {
         Path file = tmp.resolve("src/main/java/Foo.java");
         Files.createDirectories(file.getParent());

@@ -478,4 +478,51 @@ class ReceiverTypeFilterTest {
         assertTrue(callerClasses(r.root()).contains("com.demo.Miss"),
                 "the caller must be attributed to the source FQN, got: " + r.root().toJson());
     }
+
+    @Test
+    void librarySuperInterfaceQueryIncludesSubInterfaceOverrideCallers(@TempDir Path tmp)
+            throws Exception {
+        // Issue #16 residual 1: querying a library super-interface
+        // (Collection) must include callers recorded against a sub-interface
+        // override (List#toArray).
+        Path srcDir = Files.createDirectories(tmp.resolve("src/main/java/com/example"));
+        Files.writeString(srcDir.resolve("Caller.java"), """
+                package com.example;
+                public class Caller {
+                    void go(java.util.List<String> l) { l.toArray(new String[0]); }
+                }
+                """);
+        ProjectIndex index = new JdtIndexer().build(
+                List.of(srcDir.resolve("Caller.java")),
+                com.codescope.loader.ProjectLoader.jreClasspath(), List.of(), tmp);
+
+        CallChainAnalyzer.Result r = traceWithQuery(index, "java.util.Collection",
+                "java.util.Collection", "toArray");
+        assertTrue(r.found());
+        assertTrue(callerClasses(r.root()).contains("com.example.Caller"),
+                "Collection#toArray must include the List#toArray caller, got: "
+                        + r.root().toJson());
+    }
+
+    @Test
+    void recoveredNameFallbackDoesNotLeakToAProjectType(@TempDir Path tmp) throws Exception {
+        // Issue #15 N9 scope guard: the simple-name fallback must not
+        // attribute an unresolved call to a *project* type that merely shares
+        // the simple name in a different package.
+        Path src = Files.createDirectories(tmp.resolve("src/main/java"));
+        Path a = Files.createDirectories(src.resolve("com/a"));
+        Files.writeString(a.resolve("Foo.java"),
+                "package com.a; public class Foo { public void m() {} }");
+        Path c = Files.createDirectories(src.resolve("com/caller"));
+        Files.writeString(c.resolve("Caller.java"),
+                "package com.caller; import com.b.Foo; "
+                        + "public class Caller { void go(Foo f) { f.m(); } }");
+        ProjectIndex index = new JdtIndexer().build(
+                List.of(a.resolve("Foo.java"), c.resolve("Caller.java")), List.of(), List.of(), tmp);
+
+        CallChainAnalyzer.Result r = traceWithQuery(index, "com.a.Foo", "com.a.Foo", "m");
+        assertFalse(callerClasses(r.root()).contains("com.caller.Caller"),
+                "a project-type query must not inherit a same-simple-name unresolved call, got: "
+                        + r.root().toJson());
+    }
 }

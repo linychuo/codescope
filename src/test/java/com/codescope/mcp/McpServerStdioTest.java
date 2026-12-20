@@ -304,6 +304,45 @@ class McpServerStdioTest {
         }
     }
 
+    @Test
+    void notificationsCancelledByRequestIdStopsInFlightToolCall() throws Exception {
+        // End-to-end protocol regression (issue #14): a conforming host sends
+        // the spec's `requestId` parameter. The in-flight tools/call must be
+        // aborted (no late response) and the server must stay responsive.
+        Process proc = startServer();
+        try {
+            BufferedReader out = new BufferedReader(
+                    new InputStreamReader(proc.getInputStream(), StandardCharsets.UTF_8));
+            OutputStream in = proc.getOutputStream();
+            send(in, "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{}}\n");
+            assertEquals(1, readJson(out).path("id").asInt(), "initialize response");
+
+            // refresh=true forces an index rebuild, so the call is slow enough
+            // for the cancel to land while it is still running.
+            String args = JSON.writeValueAsString(java.util.Map.of(
+                    "class", "com.example.Target",
+                    "method", "leaf",
+                    "refresh", true,
+                    "project", FIXTURE.toAbsolutePath().toString()));
+            send(in, "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\","
+                    + "\"params\":{\"name\":\"trace_callers\",\"arguments\":" + args + "}}\n");
+            // The MCP 2024-11-05 parameter name.
+            send(in, "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/cancelled\","
+                    + "\"params\":{\"requestId\":2}}\n");
+
+            // The cancelled call must not answer; the next response is the ping.
+            send(in, "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"ping\"}\n");
+            JsonNode resp = readJson(out);
+            assertEquals(3, resp.path("id").asInt(),
+                    "cancelled call must not produce a late response and the server "
+                            + "must stay responsive, got: " + resp);
+        } finally {
+            proc.destroy();
+            proc.waitFor(5, TimeUnit.SECONDS);
+            if (proc.isAlive()) proc.destroyForcibly();
+        }
+    }
+
     private Process startServer() throws Exception {
         // Always launch via the surefire-supplied classpath. It is reliably
         // available (mvn test always populates java.class.path) and exercises
